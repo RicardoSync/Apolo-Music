@@ -17,8 +17,17 @@ class DownloadController extends ChangeNotifier {
   List<DownloadEntryDto> get downloads => _downloads;
   Map<String, DownloadTaskDto> get activeTasks => Map.unmodifiable(_activeTasks);
 
-  Future<void> init() async {
-    await _downloadDao.init();
+  Future<void> init({String? profileId}) async {
+    await _downloadDao.init(profileId: profileId);
+    _downloads = _downloadDao.allDownloads;
+    _ready = true;
+    notifyListeners();
+  }
+
+  /// Switches the active profile's isolated download library.
+  Future<void> switchProfile(String profileId) async {
+    _activeTasks.clear();
+    await _downloadDao.switchProfile(profileId);
     _downloads = _downloadDao.allDownloads;
     _ready = true;
     notifyListeners();

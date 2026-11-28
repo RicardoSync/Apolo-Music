@@ -44,15 +44,33 @@ class NowPlayingSheet extends StatefulWidget {
   State<NowPlayingSheet> createState() => _NowPlayingSheetState();
 }
 
-class _NowPlayingSheetState extends State<NowPlayingSheet> {
+class _NowPlayingSheetState extends State<NowPlayingSheet>
+    with SingleTickerProviderStateMixin {
   _NowPlayingMode _mode = _NowPlayingMode.artwork;
   double? _dragValue;
+  String? _lastLyricsTrackId;
+
+  // Interactive swipe-down-to-dismiss state
+  double _dismissOffset = 0.0;
+  bool _isDraggingSheet = false;
+  late final AnimationController _snapBackController;
+  Animation<double>? _snapBackAnim;
 
   @override
   void initState() {
     super.initState();
+    _snapBackController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+    )..addListener(() {
+        if (_snapBackAnim != null && mounted) {
+          setState(() => _dismissOffset = _snapBackAnim!.value);
+        }
+      });
+
     final t = widget.player.currentTrack;
     if (t != null) {
+      _lastLyricsTrackId = t.id;
       widget.lyrics.loadForTrack(t);
     }
     widget.player.addListener(_onPlayerChanged);
@@ -60,14 +78,41 @@ class _NowPlayingSheetState extends State<NowPlayingSheet> {
 
   void _onPlayerChanged() {
     final t = widget.player.currentTrack;
-    if (t != null) {
+    if (t != null && t.id != _lastLyricsTrackId) {
+      _lastLyricsTrackId = t.id;
       widget.lyrics.loadForTrack(t);
     }
+  }
+
+  void _handleSheetDragStart(DragStartDetails _) {
+    _snapBackController.stop();
+    _isDraggingSheet = true;
+  }
+
+  void _handleSheetDragUpdate(DragUpdateDetails details) {
+    final next = (_dismissOffset + details.delta.dy).clamp(0.0, 900.0);
+    if (next != _dismissOffset) {
+      setState(() => _dismissOffset = next);
+    }
+  }
+
+  void _handleSheetDragEnd(DragEndDetails details) {
+    _isDraggingSheet = false;
+    final velocity = details.primaryVelocity ?? 0.0;
+    if (_dismissOffset > 110.0 || velocity > 550.0) {
+      Navigator.of(context).pop();
+      return;
+    }
+    _snapBackAnim = Tween<double>(begin: _dismissOffset, end: 0.0).animate(
+      CurvedAnimation(parent: _snapBackController, curve: Curves.easeOutCubic),
+    );
+    _snapBackController.forward(from: 0.0);
   }
 
   @override
   void dispose() {
     widget.player.removeListener(_onPlayerChanged);
+    _snapBackController.dispose();
     super.dispose();
   }
 
@@ -86,120 +131,156 @@ class _NowPlayingSheetState extends State<NowPlayingSheet> {
         final downloaded = widget.downloads.isDownloaded(track.id);
         final dlTask = widget.downloads.taskFor(track.id);
 
-        return AnimatedContainer(
-          duration: const Duration(milliseconds: 550),
-          curve: Curves.easeOutCubic,
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [palette.backdropTop, palette.backdropBottom],
-            ),
-          ),
-          child: CupertinoPageScaffold(
-            backgroundColor: CupertinoColors.transparent,
-            child: Padding(
-              padding: EdgeInsets.only(top: topPad + 8, bottom: bottomPad + 12),
-              child: Column(
-                children: [
-                  // Drag grabber
-                  GestureDetector(
-                    onTap: () => Navigator.of(context).pop(),
-                    behavior: HitTestBehavior.opaque,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Container(
-                        width: 40,
-                        height: 5,
-                        decoration: BoxDecoration(
-                          color: const Color(0x55FFFFFF),
-                          borderRadius: BorderRadius.circular(3),
-                        ),
-                      ),
-                    ),
-                  ),
+        final cornerRadius = (_dismissOffset > 0 ? 28.0 : 0.0);
 
-                  // Compact header when in Lyrics or Queue mode (Apple Music style)
-                  if (_mode != _NowPlayingMode.artwork)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-                      child: Row(
-                        children: [
-                          ArtworkImage(
-                            thumbs: track.thumbs,
-                            size: 48,
-                            borderRadius: 8,
-                            cdnPx: 226,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  track.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: CupertinoColors.white,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w700,
+        return Transform.translate(
+          offset: Offset(0, _dismissOffset),
+          child: ClipRRect(
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(cornerRadius),
+            ),
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onVerticalDragStart:
+                  _mode == _NowPlayingMode.artwork ? _handleSheetDragStart : null,
+              onVerticalDragUpdate:
+                  _mode == _NowPlayingMode.artwork ? _handleSheetDragUpdate : null,
+              onVerticalDragEnd:
+                  _mode == _NowPlayingMode.artwork ? _handleSheetDragEnd : null,
+              child: AnimatedContainer(
+                duration: _isDraggingSheet
+                    ? Duration.zero
+                    : const Duration(milliseconds: 550),
+                curve: Curves.easeOutCubic,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [palette.backdropTop, palette.backdropBottom],
+                  ),
+                ),
+                child: CupertinoPageScaffold(
+                  backgroundColor: CupertinoColors.transparent,
+                  child: Padding(
+                    padding: EdgeInsets.only(top: topPad + 8, bottom: bottomPad + 12),
+                    child: Column(
+                      children: [
+                        // Drag grabber (always supports swipe down in any mode)
+                        GestureDetector(
+                          onTap: () => Navigator.of(context).pop(),
+                          onVerticalDragStart: _handleSheetDragStart,
+                          onVerticalDragUpdate: _handleSheetDragUpdate,
+                          onVerticalDragEnd: _handleSheetDragEnd,
+                          behavior: HitTestBehavior.opaque,
+                          child: SizedBox(
+                            width: double.infinity,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              child: Center(
+                                child: Container(
+                                  width: 42,
+                                  height: 5,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0x66FFFFFF),
+                                    borderRadius: BorderRadius.circular(3),
                                   ),
                                 ),
-                                Text(
-                                  track.artistLine,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: Color(0xAAFFFFFF),
-                                    fontSize: 14,
-                                  ),
-                                ),
-                              ],
+                              ),
                             ),
                           ),
-                          CupertinoButton(
-                            padding: EdgeInsets.zero,
-                            onPressed: () =>
-                                setState(() => _mode = _NowPlayingMode.artwork),
-                            child: const Icon(
-                              CupertinoIcons.xmark_circle_fill,
-                              color: Color(0x88FFFFFF),
-                              size: 26,
+                        ),
+
+                        // Compact header when in Lyrics or Queue mode (also supports swipe down)
+                        if (_mode != _NowPlayingMode.artwork)
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onVerticalDragStart: _handleSheetDragStart,
+                            onVerticalDragUpdate: _handleSheetDragUpdate,
+                            onVerticalDragEnd: _handleSheetDragEnd,
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                              child: Row(
+                                children: [
+                                  ArtworkImage(
+                                    thumbs: track.thumbs,
+                                    size: 48,
+                                    borderRadius: 8,
+                                    cdnPx: 226,
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          track.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: CupertinoColors.white,
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        Text(
+                                          track.artistLine,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Color(0xAAFFFFFF),
+                                            fontSize: 14,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  CupertinoButton(
+                                    padding: EdgeInsets.zero,
+                                    onPressed: () =>
+                                        setState(() => _mode = _NowPlayingMode.artwork),
+                                    child: const Icon(
+                                      CupertinoIcons.xmark_circle_fill,
+                                      color: Color(0x88FFFFFF),
+                                      size: 26,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
+                          ),
+
+                        // Main body: Artwork OR Lyrics OR Queue
+                        Expanded(
+                          child: switch (_mode) {
+                            _NowPlayingMode.artwork =>
+                              _buildArtworkStage(context, track, downloaded, dlTask),
+                            _NowPlayingMode.lyrics => LyricsView(
+                                player: widget.player,
+                                lyrics: widget.lyrics,
+                              ),
+                            _NowPlayingMode.queue => QueueView(player: widget.player),
+                          },
+                        ),
+
+                        // Scrubber + transport controls (always accessible in artwork mode, compact in others)
+                        if (_mode == _NowPlayingMode.artwork) ...[
+                          _buildScrubber(),
+                          const SizedBox(height: 16),
+                          _buildTransportControls(),
+                          const SizedBox(height: 22),
+                        ] else ...[
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6, bottom: 8),
+                            child: _buildTransportControls(compact: true),
                           ),
                         ],
-                      ),
-                    ),
 
-                  // Main body: Artwork OR Lyrics OR Queue
-                  Expanded(
-                    child: switch (_mode) {
-                      _NowPlayingMode.artwork => _buildArtworkStage(context, track, downloaded, dlTask),
-                      _NowPlayingMode.lyrics => LyricsView(
-                          player: widget.player,
-                          lyrics: widget.lyrics,
-                        ),
-                      _NowPlayingMode.queue => QueueView(player: widget.player),
-                    },
+                        // Bottom Apple Music mode bar (Lyrics, Download, Queue)
+                        _buildBottomBar(track, downloaded, dlTask),
+                      ],
+                    ),
                   ),
-
-                  // Scrubber + transport controls (always accessible in artwork mode, compact in others)
-                  if (_mode == _NowPlayingMode.artwork) ...[
-                    _buildScrubber(),
-                    const SizedBox(height: 16),
-                    _buildTransportControls(),
-                    const SizedBox(height: 22),
-                  ] else ...[
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6, bottom: 8),
-                      child: _buildTransportControls(compact: true),
-                    ),
-                  ],
-
-                  // Bottom Apple Music mode bar (Lyrics, Download, Queue)
-                  _buildBottomBar(track, downloaded, dlTask),
-                ],
+                ),
               ),
             ),
           ),

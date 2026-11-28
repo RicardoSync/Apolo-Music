@@ -5,6 +5,7 @@ import '../controller/download_controller.dart';
 import '../controller/home_controller.dart';
 import '../controller/lyrics_controller.dart';
 import '../controller/player_controller.dart';
+import '../controller/profile_controller.dart';
 import '../controller/search_controller.dart';
 import '../dao/ytm_dao.dart';
 import 'home_view.dart';
@@ -22,6 +23,7 @@ class RootShell extends StatelessWidget {
   final PlayerController playerController;
   final LyricsController lyricsController;
   final DownloadController downloadController;
+  final ProfileController profileController;
 
   const RootShell({
     super.key,
@@ -31,6 +33,7 @@ class RootShell extends StatelessWidget {
     required this.playerController,
     required this.lyricsController,
     required this.downloadController,
+    required this.profileController,
   });
 
   @override
@@ -70,10 +73,12 @@ class RootShell extends StatelessWidget {
                     ytmDao: ytmDao,
                     player: playerController,
                     downloads: downloadController,
+                    profiles: profileController,
                   ),
                 1 => LibraryView(
                     downloads: downloadController,
                     player: playerController,
+                    profiles: profileController,
                   ),
                 _ => SearchView(
                     controller: searchController,

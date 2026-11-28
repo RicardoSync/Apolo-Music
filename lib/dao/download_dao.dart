@@ -24,22 +24,36 @@ class DownloadDao {
   final http.Client _http;
 
   Directory? _rootDir;
+  String _profileId = 'default';
   Map<String, DownloadEntryDto> _index = {};
   bool _initialized = false;
 
   DownloadDao(this._streamDao, this._lyricsDao, {http.Client? client})
       : _http = client ?? http.Client();
 
-  Future<void> init() async {
-    if (_initialized) return;
+  String get currentProfileId => _profileId;
+
+  Future<void> init({String? profileId}) async {
+    final targetProfile = _safeFileName(profileId ?? _profileId);
+    if (_initialized && _profileId == targetProfile) return;
+    _profileId = targetProfile;
+    _index = {};
     final appDir = await getApplicationDocumentsDirectory();
-    _rootDir = Directory('${appDir.path}/ytm_downloads');
+    _rootDir = Directory('${appDir.path}/ytm_profiles/$_profileId/downloads');
     await _rootDir!.create(recursive: true);
     await Directory('${_rootDir!.path}/audio').create(recursive: true);
     await Directory('${_rootDir!.path}/covers').create(recursive: true);
     await Directory('${_rootDir!.path}/lyrics').create(recursive: true);
     await _loadIndex();
     _initialized = true;
+  }
+
+  /// Switches the active profile storage so downloads are 100% isolated per profile.
+  Future<void> switchProfile(String profileId) async {
+    final target = _safeFileName(profileId);
+    if (_initialized && _profileId == target) return;
+    _initialized = false;
+    await init(profileId: target);
   }
 
   List<DownloadEntryDto> get allDownloads {

@@ -51,8 +51,8 @@ class LyricsController extends ChangeNotifier {
     return _offsetsMs['$vid|${prov.key}'] ?? 0;
   }
 
-  Future<void> loadForTrack(TrackDto track) async {
-    if (_currentVideoId == track.id && !_lyricsSet.isEmpty) return;
+  Future<void> loadForTrack(TrackDto track, {bool force = false}) async {
+    if (!force && _currentVideoId == track.id) return;
     _currentVideoId = track.id;
     _loading = true;
     _lyricsSet = const LyricsSetDto();

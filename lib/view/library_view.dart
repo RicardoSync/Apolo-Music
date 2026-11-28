@@ -3,44 +3,141 @@ import 'package:flutter/cupertino.dart';
 import '../app/apple_music_theme.dart';
 import '../controller/download_controller.dart';
 import '../controller/player_controller.dart';
+import '../controller/profile_controller.dart';
 import '../dto/download_dto.dart';
 import 'about_view.dart';
+import 'widgets/profile_switcher_sheet.dart';
 import 'widgets/track_tile.dart';
 
 /// Apple Music-style "Biblioteca" tab focused on Offline Downloads (.m4a + covers + lyrics)
-/// and active download progress.
+/// scoped strictly to the active user profile.
 class LibraryView extends StatelessWidget {
   final DownloadController downloads;
   final PlayerController player;
+  final ProfileController profiles;
 
   const LibraryView({
     super.key,
     required this.downloads,
     required this.player,
+    required this.profiles,
   });
 
   @override
   Widget build(BuildContext context) {
     return CupertinoPageScaffold(
       child: ListenableBuilder(
-        listenable: Listenable.merge([downloads, player]),
+        listenable: Listenable.merge([downloads, player, profiles]),
         builder: (context, _) {
           final entries = downloads.downloads;
           final tasks = downloads.activeTasks.values.toList();
           final offlineTracks = entries.map((e) => e.track).toList();
+          final activeProfile = profiles.activeProfile;
 
           return CustomScrollView(
             slivers: [
               CupertinoSliverNavigationBar(
                 largeTitle: const Text('Biblioteca'),
                 border: null,
-                trailing: CupertinoButton(
-                  padding: EdgeInsets.zero,
-                  onPressed: () => AboutView.open(context),
-                  child: const Icon(
-                    CupertinoIcons.info_circle,
-                    color: AppleMusicTheme.accent,
-                    size: 24,
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ProfileAvatarButton(
+                      profiles: profiles,
+                      onTap: () => ProfileSwitcherSheet.show(
+                        context,
+                        profiles: profiles,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    CupertinoButton(
+                      padding: EdgeInsets.zero,
+                      minimumSize: Size.zero,
+                      onPressed: () => AboutView.open(context),
+                      child: const Icon(
+                        CupertinoIcons.info_circle,
+                        color: AppleMusicTheme.accent,
+                        size: 24,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              // Active profile selector banner
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                  child: GestureDetector(
+                    onTap: () => ProfileSwitcherSheet.show(
+                      context,
+                      profiles: profiles,
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppleMusicTheme.surfaceDark,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: const Color(0x22FFFFFF),
+                          width: 0.7,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: activeProfile.color,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Center(
+                              child: Text(
+                                activeProfile.initials,
+                                style: const TextStyle(
+                                  color: CupertinoColors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 11),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Perfil: ${activeProfile.name}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: CupertinoColors.white,
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const Text(
+                                  'Biblioteca aislada · Toca para cambiar de perfil',
+                                  style: TextStyle(
+                                    color: AppleMusicTheme.labelSecondaryDark,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(
+                            CupertinoIcons.chevron_up_chevron_down,
+                            color: AppleMusicTheme.labelSecondaryDark,
+                            size: 16,
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),

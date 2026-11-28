@@ -384,6 +384,25 @@ class PlayerController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Called when the active user profile changes: stops playback and clears
+  /// any queue items so a profile never plays tracks saved in another profile.
+  Future<void> onProfileSwitched() async {
+    ++_playGeneration;
+    _loadingTrack = false;
+    _error = null;
+    _queue = [];
+    _currentIndex = -1;
+    _currentStream = null;
+    _position = Duration.zero;
+    _buffered = Duration.zero;
+    _duration = Duration.zero;
+    _isPlaying = false;
+    try {
+      await _audioHandler.stop();
+    } catch (_) {}
+    notifyListeners();
+  }
+
   @override
   void dispose() {
     for (final s in _subs) {

@@ -7,6 +7,7 @@ import 'controller/download_controller.dart';
 import 'controller/home_controller.dart';
 import 'controller/lyrics_controller.dart';
 import 'controller/player_controller.dart';
+import 'controller/profile_controller.dart';
 import 'controller/search_controller.dart';
 import 'dao/apolo_audio_handler.dart';
 import 'dao/art_dao.dart';
@@ -14,7 +15,9 @@ import 'dao/audio_proxy_dao.dart';
 import 'dao/download_dao.dart';
 import 'dao/innertube_dao.dart';
 import 'dao/lyrics_dao.dart';
+import 'dao/profile_dao.dart';
 import 'dao/stream_dao.dart';
+import 'dao/telemetry_dao.dart';
 import 'dao/ytm_dao.dart';
 import 'view/root_shell.dart';
 
@@ -49,7 +52,7 @@ class AppleYtmApp extends StatefulWidget {
   State<AppleYtmApp> createState() => _AppleYtmAppState();
 }
 
-class _AppleYtmAppState extends State<AppleYtmApp> {
+class _AppleYtmAppState extends State<AppleYtmApp> with WidgetsBindingObserver {
   // DAOs
   late final ApoloAudioHandler _audioHandler;
   late final InnerTubeDao _innerTubeDao;
@@ -59,6 +62,8 @@ class _AppleYtmAppState extends State<AppleYtmApp> {
   late final LyricsDao _lyricsDao;
   late final ArtDao _artDao;
   late final DownloadDao _downloadDao;
+  late final ProfileDao _profileDao;
+  late final TelemetryDao _telemetryDao;
 
   // Controllers (MVC)
   late final HomeController _homeController;
@@ -66,10 +71,12 @@ class _AppleYtmAppState extends State<AppleYtmApp> {
   late final PlayerController _playerController;
   late final LyricsController _lyricsController;
   late final DownloadController _downloadController;
+  late final ProfileController _profileController;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _audioHandler = widget.audioHandler ?? ApoloAudioHandler();
     _innerTubeDao = InnerTubeDao();
     _ytmDao = YtmDao(_innerTubeDao);
@@ -78,6 +85,7 @@ class _AppleYtmAppState extends State<AppleYtmApp> {
     _lyricsDao = LyricsDao(_ytmDao);
     _artDao = ArtDao();
     _downloadDao = DownloadDao(_streamDao, _lyricsDao);
+    _profileDao = ProfileDao();
 
     _homeController = HomeController(_ytmDao);
     _searchController = MusicSearchController(_ytmDao);
@@ -90,16 +98,38 @@ class _AppleYtmAppState extends State<AppleYtmApp> {
       _artDao,
     );
     _lyricsController = LyricsController(_lyricsDao, _downloadDao);
-    _downloadController = DownloadController(_downloadDao)..init();
+    _downloadController = DownloadController(_downloadDao);
+    _profileController = ProfileController(
+      _profileDao,
+      _downloadController,
+      _playerController,
+    );
+    _telemetryDao = TelemetryDao(
+      _playerController,
+      _profileController,
+      _downloadController,
+    );
+
+    _profileController.init().then((_) {
+      _telemetryDao.start();
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _telemetryDao.setAppForeground(state == AppLifecycleState.resumed);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _telemetryDao.dispose();
     _homeController.dispose();
     _searchController.dispose();
     _playerController.dispose();
     _lyricsController.dispose();
     _downloadController.dispose();
+    _profileController.dispose();
     // Do not dispose _audioProxyDao while background playback may still be streaming.
     if (!_audioHandler.player.playing) {
       _audioProxyDao.dispose();
@@ -120,6 +150,7 @@ class _AppleYtmAppState extends State<AppleYtmApp> {
         playerController: _playerController,
         lyricsController: _lyricsController,
         downloadController: _downloadController,
+        profileController: _profileController,
       ),
     );
   }

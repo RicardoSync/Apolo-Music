@@ -20,8 +20,22 @@
 - **Reproducción en segundo plano**: Servicio de audio persistente que mantiene la música sonando incluso al cerrar o deslizar la aplicación desde las apps recientes.
 - **Widget de pantalla de bloqueo y notificaciones**: Integración nativa con `MediaSession` de Android que muestra la portada del álbum, barra de progreso y controles de reproducción (Anterior, Reproducir/Pausar, Siguiente) directamente en la pantalla de bloqueo y la barra de notificaciones.
 - **Letras sincronizadas estilo Apple Music**: Animación fluida a 60 fps con desenfoque progresivo en líneas inactivas, iluminación y elevación palabra por palabra / sílaba por sílaba, indicador animado para pausas instrumentales, desplazamiento interactivo (toca cualquier línea para saltar a ese momento), ajuste de desfase (`-0.1s` / `+0.1s`) y traducción integrada.
-- **Descargas offline**: Guarda canciones en tu dispositivo junto con su portada y letras sincronizadas para escuchar sin conexión.
+- **Descargas offline y Perfiles aislados**: Crea múltiples perfiles locales en el mismo dispositivo (por ejemplo, *Ing. Escobedo* y *Familia*). Cada perfil guarda sus propias canciones, portadas y letras en almacenamiento completamente separado; un perfil nunca ve ni reproduce las descargas guardadas en otro perfil.
 - **Cola inteligente y Radio**: Reproducción continua con sugerencias automáticas al escuchar una canción individual, modo aleatorio y repetición.
+- **Gestos intuitivos**: Desliza de arriba hacia abajo en la pantalla de reproducción para minimizarla suavemente hacia el mini-reproductor.
+
+---
+
+## Telemetría: Qué, Cómo y Por Qué
+
+Apolo Music integra telemetría ligera y anónima orientada a mejorar la calidad del reproductor.
+
+- **¿Para qué se usa?**
+  Para conocer el nivel de adopción real de la aplicación, medir el tiempo efectivo de reproducción frente al tiempo de uso en pantalla, identificar las regiones donde más se utiliza Apolo y detectar patrones de uso (modo online vs. offline) que guíen futuras mejoras de rendimiento y estabilidad.
+- **¿Cómo funciona?**
+  Al abrir la aplicación por primera vez se genera un identificador aleatorio local (`client_id` UUID) que no contiene datos personales (no solicita correo, teléfono ni cuenta). De forma periódica y no bloqueante (al abrir la app, al cambiar de pista, cada 60 segundos mientras está activa o al pasar a segundo plano), la app envía un resumen ligero en JSON por HTTPS al servidor de Software Escobedo, el cual resuelve la ubicación aproximada (ciudad/país/ISP) exclusivamente a partir de la dirección IP pública de conexión. Si el dispositivo no tiene internet, el envío se omite de manera silenciosa sin afectar la reproducción offline.
+- **¿Por qué la incluimos?**
+  Porque al ser un reproductor independiente sin cuentas ni servidores de terceros, contar con métricas agregadas de uso y reproducción permite tomar decisiones técnicas basadas en datos reales (optimizar caché, soporte offline, consumo de batería y experiencia en cada región) manteniendo transparencia total con los usuarios.
 
 ---
 

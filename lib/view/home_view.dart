@@ -4,12 +4,14 @@ import '../app/apple_music_theme.dart';
 import '../controller/download_controller.dart';
 import '../controller/home_controller.dart';
 import '../controller/player_controller.dart';
+import '../controller/profile_controller.dart';
 import '../dao/ytm_dao.dart';
 import '../dto/track_dto.dart';
 import 'about_view.dart';
 import 'artist_view.dart';
 import 'collection_view.dart';
 import 'widgets/artwork_image.dart';
+import 'widgets/profile_switcher_sheet.dart';
 import 'widgets/track_tile.dart';
 
 /// Apple Music-style "Inicio" tab with large Cupertino title, mood chips,
@@ -19,6 +21,7 @@ class HomeView extends StatefulWidget {
   final YtmDao ytmDao;
   final PlayerController player;
   final DownloadController downloads;
+  final ProfileController profiles;
 
   const HomeView({
     super.key,
@@ -26,6 +29,7 @@ class HomeView extends StatefulWidget {
     required this.ytmDao,
     required this.player,
     required this.downloads,
+    required this.profiles,
   });
 
   @override
@@ -57,14 +61,28 @@ class _HomeViewState extends State<HomeView> {
               CupertinoSliverNavigationBar(
                 largeTitle: const Text('Inicio'),
                 border: null,
-                trailing: CupertinoButton(
-                  padding: EdgeInsets.zero,
-                  onPressed: () => AboutView.open(context),
-                  child: const Icon(
-                    CupertinoIcons.info_circle,
-                    color: AppleMusicTheme.accent,
-                    size: 24,
-                  ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ProfileAvatarButton(
+                      profiles: widget.profiles,
+                      onTap: () => ProfileSwitcherSheet.show(
+                        context,
+                        profiles: widget.profiles,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    CupertinoButton(
+                      padding: EdgeInsets.zero,
+                      minimumSize: Size.zero,
+                      onPressed: () => AboutView.open(context),
+                      child: const Icon(
+                        CupertinoIcons.info_circle,
+                        color: AppleMusicTheme.accent,
+                        size: 24,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               CupertinoSliverRefreshControl(
