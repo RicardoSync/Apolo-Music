@@ -1,79 +1,92 @@
-# Apolo
+<p align="center">
+  <img src="iconos-svg/app/icono-app-con-nombre.svg" alt="Apolo Music" height="84" />
+</p>
 
-**Apolo** es un cliente Android de YouTube Music desarrollado en **Flutter / Dart** por **Software Escobedo**, con interfaz **Cupertino** inspirada en **Apple Music** y arquitectura **MVC (DTO · DAO · Controller · View)**.
+<h1 align="center">Apolo Music</h1>
+
+<p align="center">
+  Reproductor de música para Android con estética inspirada en Apple Music, reproducción continua en segundo plano, controles en pantalla de bloqueo y letras sincronizadas animadas.
+</p>
+
+<p align="center">
+  Desarrollado por <strong>Ing. Richard García Escobedo</strong> · <strong>Software Escobedo</strong>
+</p>
 
 ---
 
 ## Características Principales
 
-- **Búsqueda y Navegación de YouTube Music**
-  - Feed de inicio (`FEmusic_home`) con chips de estado de ánimo y paginación.
-  - Búsqueda con sugerencias en vivo y filtros por Canciones, Álbumes, Artistas y Playlists.
-  - Vistas de detalle de Álbum, Playlist y Artista, además de cola automática (Radio `RDAMVM`).
-- **Reproducción de Audio Fiable en Android**
-  - Resolución directa de streams con cliente InnerTube `VISIONOS` (AAC-LC / Opus) y fallback automático a **HLS (itag 234)**.
-  - Proxy HTTP local de rangos (`127.0.0.1`) en bloques de 256 KiB con `&range=a-b` y cambio automático de servidor CDN (`mn`/`fvip`) para evitar cortes y errores `(0) Source error` en ExoPlayer.
-- **Letras Sincronizadas Estilo Apple Music (Karaoke)**
-  - Obtención en paralelo desde **Unison**, **LRCLib** y la pestaña oficial de **YouTube Music**.
-  - Soporte para **Apple-style TTML** (sílabas, duetos `v1`/`v2`, coros de fondo `x-bg`), **Enhanced LRC**, **LRC**, texto plano y pausas instrumentales (`> 5s`).
-  - Tap-to-seek, ajuste fino de sincronización (`±0.1s`), selector de proveedor y traducción/romanización en vivo.
-- **Descargas Offline**
-  - Descarga en bloques de 256 KiB a `.m4a` (con parche `ftyp` `dash` → `M4A `), portada en alta resolución (`1200×1200`), letras offline e índice local atómico `downloads.json`.
-- **Diseño Apple Music Cupertino**
-  - MiniPlayer flotante traslúcido sobre `CupertinoTabBar`.
-  - Pantalla *Now Playing* con paleta de colores y fondo degradado dinámico extraído de la portada.
+- **Diseño fluido estilo Apple Music**: Interfaz oscura con barra de mini-reproductor translúcida, paleta de colores dinámica extraída automáticamente de la portada del álbum y transiciones suaves.
+- **Reproducción en segundo plano**: Servicio de audio persistente que mantiene la música sonando incluso al cerrar o deslizar la aplicación desde las apps recientes.
+- **Widget de pantalla de bloqueo y notificaciones**: Integración nativa con `MediaSession` de Android que muestra la portada del álbum, barra de progreso y controles de reproducción (Anterior, Reproducir/Pausar, Siguiente) directamente en la pantalla de bloqueo y la barra de notificaciones.
+- **Letras sincronizadas estilo Apple Music**: Animación fluida a 60 fps con desenfoque progresivo en líneas inactivas, iluminación y elevación palabra por palabra / sílaba por sílaba, indicador animado para pausas instrumentales, desplazamiento interactivo (toca cualquier línea para saltar a ese momento), ajuste de desfase (`-0.1s` / `+0.1s`) y traducción integrada.
+- **Descargas offline**: Guarda canciones en tu dispositivo junto con su portada y letras sincronizadas para escuchar sin conexión.
+- **Cola inteligente y Radio**: Reproducción continua con sugerencias automáticas al escuchar una canción individual, modo aleatorio y repetición.
 
 ---
 
-## Arquitectura del Proyecto
+## Cómo Funciona
 
-```text
-Apolo/
-├── docs/
-│   └── BACKEND_DOCUMENTATION.md   # Documentación técnica completa del backend
-└── flutter_app/
-    └── lib/
-        ├── app/                   # Tema Cupertino (AppleMusicTheme)
-        ├── dto/                   # Data Transfer Objects (Track, Stream, Lyrics, Download)
-        ├── dao/                   # Data Access Objects (InnerTube, YTM, Stream, AudioProxy, Lyrics, Download, Art)
-        ├── controller/            # Controladores MVC (ChangeNotifier)
-        └── view/                  # Vistas Cupertino estilo Apple Music + Pantalla de Información
-```
+1. **Exploración y Búsqueda**: La aplicación consulta el catálogo musical (Inicio, álbumes, artistas, playlists y búsqueda en tiempo real) sin necesidad de cuentas adicionales.
+2. **Resolución y Reproducción de Audio**: Al seleccionar una pista, Apolo verifica primero si existe una copia descargada localmente; de lo contrario, resuelve el flujo de audio de alta calidad y lo entrega al reproductor nativo a través de un servicio en segundo plano (`audio_service` + `just_audio`).
+3. **Controles del Sistema**: Cada cambio de pista publica metadatos completos (`MediaItem`: título, artista, álbum, duración y carátula en alta resolución) y el estado de reproducción (`PlaybackState`) al sistema operativo, habilitando el reproductor en pantalla de bloqueo, notificaciones y controles Bluetooth.
+4. **Letras Sincronizadas**: Consulta en paralelo múltiples fuentes de letras sincronizadas (sílaba, palabra y línea), calcula la compensación perceptual de tiempo y anima la vista de letras en sincronía con el reloj del reproductor.
 
 ---
 
-## Compilación (Android APK)
+## Requisitos y Compilación
 
-Requisitos: Flutter SDK 3.x+ y Android SDK.
+### Requisitos Previos
+
+- **Flutter SDK** (`>= 3.14.0` / Dart SDK `^3.14.0`)
+- **Android SDK** (API 24+ recomendado, Java 17)
+- Un dispositivo Android o emulador configurado
+
+### Instalación y Ejecución
 
 ```bash
-cd flutter_app
+# 1. Clonar el repositorio
+git clone https://github.com/RicardoSync/Apolo-Music.git
+cd Apolo-Music
+
+# 2. Instalar dependencias
 flutter pub get
-flutter test
-flutter build apk --debug
-# o para release:
+
+# 3. Ejecutar en dispositivo conectado
+flutter run
+
+# 4. Compilar APK de producción (release)
 flutter build apk --release
 ```
 
-El APK generado estará en `flutter_app/build/app/outputs/flutter-apk/`.
+### Pruebas
+
+```bash
+flutter test
+```
 
 ---
 
-## Créditos y Reconocimientos (Open Source)
+## Créditos y Reconocimientos
 
-**Apolo no sería posible sin el excelente trabajo previo de la comunidad de software libre.** Queremos dar reconocimiento explícito y total transparencia a los proyectos que hicieron posible la comprensión y arquitectura del backend:
+### Proyecto Base / Backend: `ytm-rs`
 
-- **Proyecto base / inspiración del backend: [`ytm-rs`](https://github.com/grapedjuice/ytm-rs)**
-  - **Creador y mantenedor:** **`grapedjuice`** y todos los **colaboradores de `ytm-rs`**.
-  - **Repositorio oficial:** https://github.com/grapedjuice/ytm-rs.git
-  - **Licencia original de `ytm-rs`:** GPL-3.0-only.
-  - Todo el estudio del protocolo InnerTube (`WEB_REMIX`, `VISIONOS`, fallback HLS itag 234), la estrategia de descarga por rangos y fallback de hosts CDN (`mn`/`fvip`), el algoritmo de extracción de color/acento en 12 cubetas de tono, el parche `ftyp` de `.m4a` y el pipeline de letras sincronizadas de Apolo están inspirados y basados en la documentación y diseño técnico de **`ytm-rs`**.
-- **Servicios y estándares de letras:**
-  - **Better Lyrics / Unison** (`unison.betterlyrics.org`) — Letras sincronizadas por sílaba/palabra, TTML y traducción.
-  - **LRCLib** (`lrclib.net`) — Base de datos abierta de letras sincronizadas LRC.
+Apolo Music está basado y adaptado a partir de la investigación, lógica de backend, resolución de audio y sincronización de letras del proyecto open-source **[ytm-rs](https://github.com/grapedjuice/ytm-rs)**, creado por **[grapedjuice](https://github.com/grapedjuice)** y su comunidad de colaboradores bajo licencia **GPL-3.0**.
+
+- Repositorio oficial de `ytm-rs`: https://github.com/grapedjuice/ytm-rs
+
+Todo el reconocimiento y agradecimiento a **grapedjuice** y a los contribuidores de `ytm-rs` por sentar las bases técnicas que hicieron posible este proyecto.
+
+### Desarrollo y Diseño
+
+- **Ing. Richard García Escobedo** — **Software Escobedo**
+
+<p align="left">
+  <img src="iconos-svg/logo-softwarescobedo.svg" alt="Software Escobedo" height="48" />
+</p>
 
 ---
 
-## Autor
+## Licencia
 
-Desarrollado por **Escobedo** — **Software Escobedo** (2026).
+Este proyecto se distribuye bajo la licencia **GNU General Public License v3.0 (GPL-3.0)**, en concordancia con la licencia del proyecto base `ytm-rs`.

@@ -1,0 +1,683 @@
+import 'dart:math' as math;
+import 'dart:ui';
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/scheduler.dart';
+
+import '../../controller/lyrics_controller.dart';
+import '../../controller/player_controller.dart';
+import '../../dto/lyrics_dto.dart';
+
+/// Apple Music-style synced Karaoke Lyrics view.
+/// Features 60fps interpolated timing, depth-of-field blur on inactive lines,
+/// springy scale & glow transitions, word/syllable lift-and-sweep animation,
+/// breathing instrumental dots, tap-to-seek, provider switcher, and translation.
+class LyricsView extends StatefulWidget {
+  final PlayerController player;
+  final LyricsController lyrics;
+
+  const LyricsView({
+    super.key,
+    required this.player,
+    required this.lyrics,
+  });
+
+  @override
+  State<LyricsView> createState() => _LyricsViewState();
+}
+
+class _LyricsViewState extends State<LyricsView>
+    with SingleTickerProviderStateMixin {
+  final ScrollController _scroll = ScrollController();
+  final Map<int, GlobalKey> _lineKeys = {};
+  int _lastActiveIndex = -1;
+  DateTime? _userScrolledAt;
+
+  // High-frequency 60fps position interpolation so word-by-word and
+  // line-sweep animations stay silky-smooth between just_audio position ticks.
+  late final Ticker _ticker;
+  Duration _anchorPos = Duration.zero;
+  DateTime _anchorTime = DateTime.now();
+  Duration _smoothPos = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _anchorPos = widget.player.position;
+    _smoothPos = _anchorPos;
+    _anchorTime = DateTime.now();
+    widget.player.addListener(_onPlayerUpdate);
+    _ticker = createTicker(_onTick)..start();
+  }
+
+  void _onPlayerUpdate() {
+    final pos = widget.player.position;
+    if (pos != _anchorPos) {
+      _anchorPos = pos;
+      _anchorTime = DateTime.now();
+      _smoothPos = pos;
+    }
+  }
+
+  void _onTick(Duration _) {
+    if (!mounted) return;
+    if (!widget.player.isPlaying) return;
+
+    final elapsed = DateTime.now().difference(_anchorTime);
+    // Clamp extrapolation to avoid overshooting if audio stalls/buffers.
+    final clampedElapsed = elapsed.inMilliseconds.clamp(0, 350);
+    var nextPos = _anchorPos + Duration(milliseconds: clampedElapsed);
+    final total = widget.player.duration;
+    if (total > Duration.zero && nextPos > total) {
+      nextPos = total;
+    }
+
+    if ((nextPos.inMilliseconds - _smoothPos.inMilliseconds).abs() >= 14) {
+      setState(() {
+        _smoothPos = nextPos;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.player.removeListener(_onPlayerUpdate);
+    _ticker.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  bool get _isUserScrolling =>
+      _userScrolledAt != null &&
+      DateTime.now().difference(_userScrolledAt!) < const Duration(seconds: 5);
+
+  void _maybeAutoScroll(int activeIndex) {
+    if (activeIndex < 0 || activeIndex == _lastActiveIndex) return;
+    _lastActiveIndex = activeIndex;
+
+    if (_isUserScrolling) return;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _lineKeys[activeIndex]?.currentContext;
+      if (ctx != null && mounted) {
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.28,
+          duration: const Duration(milliseconds: 700),
+          curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([widget.player, widget.lyrics]),
+      builder: (context, _) {
+        if (widget.lyrics.loading) {
+          return const Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CupertinoActivityIndicator(radius: 13),
+                SizedBox(height: 12),
+                Text(
+                  'Buscando letras...',
+                  style: TextStyle(color: Color(0xBBFFFFFF), fontSize: 15),
+                ),
+              ],
+            ),
+          );
+        }
+
+        final l = widget.lyrics.activeLyrics;
+        if (l == null || l.lines.isEmpty) {
+          return const Center(
+            child: Text(
+              'No hay letras disponibles para esta canción.',
+              style: TextStyle(color: Color(0xAAFFFFFF), fontSize: 16),
+              textAlign: TextAlign.center,
+            ),
+          );
+        }
+
+        final pos = widget.player.isPlaying ? _smoothPos : widget.player.position;
+        final activeIdx = widget.lyrics.activeLineIndex(pos);
+        final effMs = widget.lyrics.effectiveTimeMs(pos);
+        final userScrolling = _isUserScrolling;
+        _maybeAutoScroll(activeIdx);
+
+        return Column(
+          children: [
+            _buildToolbar(context, l),
+            Expanded(
+              child: ShaderMask(
+                shaderCallback: (rect) => const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color(0x00FFFFFF),
+                    Color(0xFFFFFFFF),
+                    Color(0xFFFFFFFF),
+                    Color(0x00FFFFFF),
+                  ],
+                  stops: [0.0, 0.08, 0.86, 1.0],
+                ).createShader(rect),
+                blendMode: BlendMode.dstIn,
+                child: NotificationListener<ScrollStartNotification>(
+                  onNotification: (n) {
+                    if (n.dragDetails != null) {
+                      setState(() => _userScrolledAt = DateTime.now());
+                    }
+                    return false;
+                  },
+                  child: ListView.builder(
+                    controller: _scroll,
+                    physics: const BouncingScrollPhysics(
+                      parent: AlwaysScrollableScrollPhysics(),
+                    ),
+                    padding: const EdgeInsets.fromLTRB(26, 44, 26, 180),
+                    itemCount: l.lines.length + (l.songwriters.isNotEmpty ? 1 : 0),
+                    itemBuilder: (context, index) {
+                      if (index == l.lines.length) {
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 32),
+                          child: Text(
+                            'Compositores: ${l.songwriters.join(', ')}',
+                            style: const TextStyle(
+                              color: Color(0x77FFFFFF),
+                              fontSize: 13,
+                            ),
+                          ),
+                        );
+                      }
+
+                      final line = l.lines[index];
+                      final isSynced = l.sync != LyricsSyncType.none;
+                      final isActive = !isSynced || index == activeIdx;
+                      final isPast = isSynced && index < activeIdx;
+                      final distance = (!isSynced || activeIdx < 0)
+                          ? 0
+                          : (index - activeIdx).abs();
+                      final key = _lineKeys.putIfAbsent(index, () => GlobalKey());
+
+                      final trans = widget.lyrics.showTranslation
+                          ? widget.lyrics.extras?.translated.elementAtOrNull(index)
+                          : null;
+                      final roman = widget.lyrics.showTranslation
+                          ? widget.lyrics.extras?.romanized.elementAtOrNull(index)
+                          : null;
+
+                      return Container(
+                        key: key,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () {
+                            if (isSynced) {
+                              setState(() => _userScrolledAt = null);
+                              _lastActiveIndex = -1;
+                              widget.player.seek(
+                                Duration(milliseconds: line.startMs),
+                              );
+                            }
+                          },
+                          child: _AppleMusicLyricLine(
+                            line: line,
+                            syncType: l.sync,
+                            isActive: isActive,
+                            isPast: isPast,
+                            distance: distance,
+                            userScrolling: userScrolling,
+                            effectiveMs: effMs,
+                            translation: trans,
+                            romanization: roman,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildToolbar(BuildContext context, LyricsDto l) {
+    final offsetSec = widget.lyrics.currentOffsetMs / 1000.0;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      child: Row(
+        children: [
+          CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            minimumSize: Size.zero,
+            color: const Color(0x26FFFFFF),
+            borderRadius: BorderRadius.circular(14),
+            onPressed: widget.lyrics.lyricsSet.sources.length > 1
+                ? () => _showProviderPicker(context)
+                : null,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  l.provider.displayName,
+                  style: const TextStyle(color: CupertinoColors.white, fontSize: 12),
+                ),
+                if (widget.lyrics.lyricsSet.sources.length > 1) ...[
+                  const SizedBox(width: 4),
+                  const Icon(
+                    CupertinoIcons.chevron_down,
+                    size: 12,
+                    color: CupertinoColors.white,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const Spacer(),
+          if (l.sync != LyricsSyncType.none) ...[
+            CupertinoButton(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: Size.zero,
+              onPressed: () => widget.lyrics.adjustOffsetMs(-100),
+              child: const Text(
+                '-0.1s',
+                style: TextStyle(color: Color(0xCCFFFFFF), fontSize: 12),
+              ),
+            ),
+            Text(
+              '${offsetSec >= 0 ? '+' : ''}${offsetSec.toStringAsFixed(1)}s',
+              style: const TextStyle(color: Color(0x88FFFFFF), fontSize: 11),
+            ),
+            CupertinoButton(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: Size.zero,
+              onPressed: () => widget.lyrics.adjustOffsetMs(100),
+              child: const Text(
+                '+0.1s',
+                style: TextStyle(color: Color(0xCCFFFFFF), fontSize: 12),
+              ),
+            ),
+          ],
+          CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            minimumSize: Size.zero,
+            onPressed: widget.lyrics.translating
+                ? null
+                : () => widget.lyrics.toggleTranslation(targetLang: 'es'),
+            child: widget.lyrics.translating
+                ? const CupertinoActivityIndicator(radius: 7)
+                : Icon(
+                    CupertinoIcons.globe,
+                    size: 18,
+                    color: widget.lyrics.showTranslation
+                        ? CupertinoColors.white
+                        : const Color(0x88FFFFFF),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showProviderPicker(BuildContext context) {
+    showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: const Text('Fuente de letras'),
+        actions: [
+          for (final src in widget.lyrics.lyricsSet.sources)
+            CupertinoActionSheetAction(
+              onPressed: () {
+                Navigator.pop(ctx);
+                widget.lyrics.selectProvider(src.provider);
+              },
+              child: Text(src.provider.displayName),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Cancelar'),
+        ),
+      ),
+    );
+  }
+}
+
+class _AppleMusicLyricLine extends StatelessWidget {
+  final LyricLineDto line;
+  final LyricsSyncType syncType;
+  final bool isActive;
+  final bool isPast;
+  final int distance;
+  final bool userScrolling;
+  final int effectiveMs;
+  final String? translation;
+  final String? romanization;
+
+  const _AppleMusicLyricLine({
+    required this.line,
+    required this.syncType,
+    required this.isActive,
+    required this.isPast,
+    required this.distance,
+    required this.userScrolling,
+    required this.effectiveMs,
+    this.translation,
+    this.romanization,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final alignRight = line.agent == 'v2';
+
+    if (line.instrumental) {
+      return _buildInstrumentalDots(alignRight);
+    }
+
+    final double targetOpacity;
+    if (isActive) {
+      targetOpacity = 1.0;
+    } else if (userScrolling) {
+      targetOpacity = 0.56;
+    } else if (distance == 1) {
+      targetOpacity = isPast ? 0.34 : 0.44;
+    } else if (distance == 2) {
+      targetOpacity = isPast ? 0.24 : 0.32;
+    } else {
+      targetOpacity = 0.20;
+    }
+
+    final double targetScale;
+    if (isActive) {
+      targetScale = 1.0;
+    } else if (distance == 1) {
+      targetScale = 0.94;
+    } else {
+      targetScale = 0.90;
+    }
+
+    final double blurSigma;
+    if (isActive || userScrolling || syncType == LyricsSyncType.none) {
+      blurSigma = 0.0;
+    } else if (distance == 1) {
+      blurSigma = 1.1;
+    } else if (distance == 2) {
+      blurSigma = 2.0;
+    } else {
+      blurSigma = 2.8;
+    }
+
+    Widget content = Column(
+      crossAxisAlignment:
+          alignRight ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      children: [
+        if (syncType == LyricsSyncType.word &&
+            isActive &&
+            line.parts.isNotEmpty)
+          _buildWordSyncedLine(alignRight)
+        else if (syncType == LyricsSyncType.line && isActive)
+          _buildLineSyncedActive(alignRight)
+        else
+          Text(
+            line.text,
+            textAlign: alignRight ? TextAlign.right : TextAlign.left,
+            style: TextStyle(
+              color: CupertinoColors.white,
+              fontSize: syncType == LyricsSyncType.none ? 20 : 28,
+              height: 1.24,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.45,
+              shadows: isActive
+                  ? const [
+                      Shadow(
+                        color: Color(0x55FFFFFF),
+                        blurRadius: 16,
+                      ),
+                    ]
+                  : null,
+            ),
+          ),
+        if (romanization != null && romanization!.isNotEmpty) ...[
+          const SizedBox(height: 5),
+          Text(
+            romanization!,
+            textAlign: alignRight ? TextAlign.right : TextAlign.left,
+            style: const TextStyle(
+              color: Color(0xAAFFFFFF),
+              fontSize: 15,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+        if (translation != null && translation!.isNotEmpty) ...[
+          const SizedBox(height: 5),
+          Text(
+            translation!,
+            textAlign: alignRight ? TextAlign.right : TextAlign.left,
+            style: const TextStyle(
+              color: Color(0xCCFFFFFF),
+              fontSize: 16.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ],
+    );
+
+    if (blurSigma > 0.05) {
+      content = ImageFiltered(
+        imageFilter: ImageFilter.blur(
+          sigmaX: blurSigma,
+          sigmaY: blurSigma,
+          tileMode: TileMode.decal,
+        ),
+        child: content,
+      );
+    }
+
+    return AnimatedSlide(
+      offset: isActive ? const Offset(0, -0.04) : Offset.zero,
+      duration: const Duration(milliseconds: 420),
+      curve: Curves.easeOutCubic,
+      child: AnimatedScale(
+        scale: targetScale,
+        alignment: alignRight ? Alignment.centerRight : Alignment.centerLeft,
+        duration: const Duration(milliseconds: 420),
+        curve: Curves.easeOutBack,
+        child: AnimatedOpacity(
+          opacity: targetOpacity,
+          duration: const Duration(milliseconds: 340),
+          curve: Curves.easeOutCubic,
+          child: content,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInstrumentalDots(bool alignRight) {
+    if (!isActive) return const SizedBox(height: 8);
+    final progress = line.durMs > 0
+        ? ((effectiveMs - line.startMs) / line.durMs).clamp(0.0, 1.0)
+        : 0.5;
+    final pulsePhase = (effectiveMs / 420.0);
+
+    return Align(
+      alignment: alignRight ? Alignment.centerRight : Alignment.centerLeft,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: List.generate(3, (i) {
+            final threshold = (i + 0.35) / 3.0;
+            final dotProgress = ((progress - threshold) * 3.0).clamp(0.0, 1.0);
+            final wave = 0.5 + 0.5 * math.sin(pulsePhase - i * 0.9);
+            final scale = 0.85 + 0.32 * wave;
+            final alpha = (0.35 + 0.65 * math.max(dotProgress, wave * 0.5))
+                .clamp(0.0, 1.0);
+            return Transform.scale(
+              scale: scale,
+              child: Container(
+                margin: const EdgeInsets.only(right: 10),
+                width: 11,
+                height: 11,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: CupertinoColors.white.withValues(alpha: alpha),
+                  boxShadow: [
+                    BoxShadow(
+                      color: CupertinoColors.white.withValues(alpha: alpha * 0.5),
+                      blurRadius: 10,
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+        ),
+      ),
+    );
+  }
+
+  /// Line-synced active lyric with smooth Apple Music-style luminous sweep.
+  Widget _buildLineSyncedActive(bool alignRight) {
+    final dur = line.durMs > 0 ? line.durMs : 3200;
+    final progress = ((effectiveMs - line.startMs) / dur).clamp(0.0, 1.0);
+    final softLead = (progress + 0.14).clamp(0.0, 1.0);
+
+    return ShaderMask(
+      shaderCallback: (bounds) => LinearGradient(
+        begin: alignRight ? Alignment.centerRight : Alignment.centerLeft,
+        end: alignRight ? Alignment.centerLeft : Alignment.centerRight,
+        colors: const [
+          Color(0xFFFFFFFF),
+          Color(0xFFFFFFFF),
+          Color(0x99FFFFFF),
+        ],
+        stops: [0.0, progress, softLead],
+      ).createShader(bounds),
+      blendMode: BlendMode.srcIn,
+      child: Text(
+        line.text,
+        textAlign: alignRight ? TextAlign.right : TextAlign.left,
+        style: const TextStyle(
+          color: CupertinoColors.white,
+          fontSize: 28,
+          height: 1.24,
+          fontWeight: FontWeight.w800,
+          letterSpacing: -0.45,
+          shadows: [
+            Shadow(
+              color: Color(0x66FFFFFF),
+              blurRadius: 18,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Word/syllable-synced Apple Music Sing style: each word lifts gently
+  /// and glows as it is sung.
+  Widget _buildWordSyncedLine(bool alignRight) {
+    final mainParts = line.parts.where((p) => !p.isBackground).toList();
+    final bgParts = line.parts.where((p) => p.isBackground).toList();
+
+    Widget buildSpans(List<LyricPartDto> parts, double fontSize) {
+      return Text.rich(
+        TextAlign.start == TextAlign.start
+            ? TextSpan(
+                children: [
+                  for (final p in parts) _buildWordSpan(p, fontSize),
+                ],
+              )
+            : const TextSpan(),
+        textAlign: alignRight ? TextAlign.right : TextAlign.left,
+      );
+    }
+
+    return Column(
+      crossAxisAlignment:
+          alignRight ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      children: [
+        buildSpans(mainParts, 28),
+        if (bgParts.isNotEmpty) ...[
+          const SizedBox(height: 5),
+          buildSpans(bgParts, 18),
+        ],
+      ],
+    );
+  }
+
+  InlineSpan _buildWordSpan(LyricPartDto p, double fontSize) {
+    final double progress;
+    if (effectiveMs < p.startMs) {
+      progress = 0.0;
+    } else if (p.durMs <= 0 || effectiveMs >= p.endMs) {
+      progress = 1.0;
+    } else {
+      progress = ((effectiveMs - p.startMs) / p.durMs).clamp(0.0, 1.0);
+    }
+
+    final isSinging = progress > 0.0 && progress < 1.0;
+    final lift = isSinging ? -3.0 * math.sin(progress * math.pi) : 0.0;
+    final glowAlpha = isSinging
+        ? 0.72 * math.sin(progress * math.pi)
+        : (progress >= 1.0 ? 0.35 : 0.0);
+    final color = Color.lerp(
+      const Color(0x59FFFFFF),
+      CupertinoColors.white,
+      Curves.easeOut.transform(progress),
+    )!;
+
+    if (!isSinging) {
+      return TextSpan(
+        text: p.text,
+        style: TextStyle(
+          color: color,
+          fontSize: fontSize,
+          height: 1.24,
+          fontWeight: FontWeight.w800,
+          letterSpacing: -0.45,
+          shadows: glowAlpha > 0
+              ? [
+                  Shadow(
+                    color: CupertinoColors.white.withValues(alpha: glowAlpha),
+                    blurRadius: 14,
+                  ),
+                ]
+              : null,
+        ),
+      );
+    }
+
+    return WidgetSpan(
+      alignment: PlaceholderAlignment.baseline,
+      baseline: TextBaseline.alphabetic,
+      child: Transform.translate(
+        offset: Offset(0, lift),
+        child: Text(
+          p.text,
+          style: TextStyle(
+            color: color,
+            fontSize: fontSize,
+            height: 1.24,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.45,
+            shadows: [
+              Shadow(
+                color: CupertinoColors.white.withValues(alpha: glowAlpha),
+                blurRadius: 18,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

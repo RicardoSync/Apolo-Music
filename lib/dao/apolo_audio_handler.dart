@@ -1,0 +1,126 @@
+import 'dart:async';
+
+import 'package:audio_service/audio_service.dart';
+import 'package:just_audio/just_audio.dart';
+
+import '../dto/track_dto.dart';
+
+/// Background AudioHandler backed by `audio_service` + `just_audio`.
+/// Powers continuous background playback when the app is closed/swiped away
+/// and renders the native Apple Music-style media controls on the lock screen
+/// and notification shade (artwork, scrubber, previous / play-pause / next).
+class ApoloAudioHandler extends BaseAudioHandler with SeekHandler {
+  final AudioPlayer player = AudioPlayer();
+
+  Future<void> Function()? onSkipNext;
+  Future<void> Function()? onSkipPrevious;
+
+  ApoloAudioHandler() {
+    player.playbackEventStream.listen(_broadcastState);
+    player.playerStateStream.listen((_) => _broadcastState(player.playbackEvent));
+    player.durationStream.listen((dur) {
+      final current = mediaItem.value;
+      if (current != null && dur != null && dur != current.duration) {
+        mediaItem.add(current.copyWith(duration: dur));
+      }
+    });
+  }
+
+  /// Publishes rich metadata (title, artist, album, duration, artwork) to the
+  /// OS MediaSession for the lock screen and notification media widget.
+  void updateNowPlaying(
+    TrackDto track, {
+    Uri? artUri,
+    Duration? duration,
+  }) {
+    final resolvedDuration = duration ??
+        (track.durationSeconds != null && track.durationSeconds! > 0
+            ? Duration(seconds: track.durationSeconds!)
+            : null);
+
+    mediaItem.add(
+      MediaItem(
+        id: track.id,
+        title: track.title,
+        artist: track.artistLine.isNotEmpty ? track.artistLine : 'Apolo',
+        album: track.album?.name ?? 'Apolo',
+        duration: resolvedDuration,
+        artUri: artUri,
+      ),
+    );
+  }
+
+  void _broadcastState(PlaybackEvent event) {
+    final playing = player.playing;
+    playbackState.add(
+      playbackState.value.copyWith(
+        controls: [
+          MediaControl.skipToPrevious,
+          playing ? MediaControl.pause : MediaControl.play,
+          MediaControl.skipToNext,
+        ],
+        systemActions: const {
+          MediaAction.seek,
+          MediaAction.seekForward,
+          MediaAction.seekBackward,
+          MediaAction.skipToNext,
+          MediaAction.skipToPrevious,
+          MediaAction.playPause,
+        },
+        androidCompactActionIndices: const [0, 1, 2],
+        processingState: const {
+          ProcessingState.idle: AudioProcessingState.idle,
+          ProcessingState.loading: AudioProcessingState.loading,
+          ProcessingState.buffering: AudioProcessingState.buffering,
+          ProcessingState.ready: AudioProcessingState.ready,
+          ProcessingState.completed: AudioProcessingState.completed,
+        }[player.processingState]!,
+        playing: playing,
+        updatePosition: player.position,
+        bufferedPosition: player.bufferedPosition,
+        speed: player.speed,
+        queueIndex: event.currentIndex ?? 0,
+      ),
+    );
+  }
+
+  @override
+  Future<void> play() async {
+    unawaited(player.play());
+  }
+
+  @override
+  Future<void> pause() => player.pause();
+
+  @override
+  Future<void> seek(Duration position) => player.seek(position);
+
+  @override
+  Future<void> skipToNext() async {
+    if (onSkipNext != null) {
+      await onSkipNext!();
+    }
+  }
+
+  @override
+  Future<void> skipToPrevious() async {
+    if (onSkipPrevious != null) {
+      await onSkipPrevious!();
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    await player.stop();
+    await super.stop();
+  }
+
+  @override
+  Future<void> onTaskRemoved() async {
+    // Keep music playing in background when the user closes/swipes away the app.
+    if (!player.playing) {
+      await stop();
+    }
+  }
+}
+
