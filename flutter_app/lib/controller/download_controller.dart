@@ -1,0 +1,80 @@
+import 'package:flutter/foundation.dart';
+
+import '../dao/download_dao.dart';
+import '../dto/download_dto.dart';
+import '../dto/track_dto.dart';
+
+class DownloadController extends ChangeNotifier {
+  final DownloadDao _downloadDao;
+
+  final Map<String, DownloadTaskDto> _activeTasks = {};
+  List<DownloadEntryDto> _downloads = const [];
+  bool _ready = false;
+
+  DownloadController(this._downloadDao);
+
+  bool get ready => _ready;
+  List<DownloadEntryDto> get downloads => _downloads;
+  Map<String, DownloadTaskDto> get activeTasks => Map.unmodifiable(_activeTasks);
+
+  Future<void> init() async {
+    await _downloadDao.init();
+    _downloads = _downloadDao.allDownloads;
+    _ready = true;
+    notifyListeners();
+  }
+
+  bool isDownloaded(String videoId) => _downloadDao.isDownloaded(videoId);
+
+  DownloadTaskDto? taskFor(String videoId) => _activeTasks[videoId];
+
+  Future<void> downloadTrack(TrackDto track) async {
+    if (_downloadDao.isDownloaded(track.id)) return;
+    if (_activeTasks[track.id]?.status == DownloadStatus.downloading) return;
+
+    _activeTasks[track.id] = DownloadTaskDto(
+      track: track,
+      status: DownloadStatus.downloading,
+      progress: 0.0,
+    );
+    notifyListeners();
+
+    try {
+      await _downloadDao.downloadTrack(
+        track,
+        onProgress: (p) {
+          _activeTasks[track.id] = DownloadTaskDto(
+            track: track,
+            status: DownloadStatus.downloading,
+            progress: p,
+          );
+          notifyListeners();
+        },
+      );
+      _activeTasks.remove(track.id);
+      _downloads = _downloadDao.allDownloads;
+    } catch (e) {
+      _activeTasks[track.id] = DownloadTaskDto(
+        track: track,
+        status: DownloadStatus.failed,
+        error: e.toString(),
+      );
+    }
+    notifyListeners();
+  }
+
+  Future<void> downloadMany(List<TrackDto> tracks) async {
+    for (final t in tracks) {
+      if (!_downloadDao.isDownloaded(t.id)) {
+        await downloadTrack(t);
+      }
+    }
+  }
+
+  Future<void> deleteDownload(String videoId) async {
+    await _downloadDao.deleteDownload(videoId);
+    _downloads = _downloadDao.allDownloads;
+    notifyListeners();
+  }
+}
+

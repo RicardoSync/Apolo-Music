@@ -1,0 +1,145 @@
+import 'dart:ui';
+
+import 'package:flutter/cupertino.dart';
+
+import '../../app/apple_music_theme.dart';
+import '../../controller/player_controller.dart';
+import 'artwork_image.dart';
+
+/// Floating frosted-glass Apple Music MiniPlayer bar docked above the CupertinoTabBar.
+class MiniPlayer extends StatelessWidget {
+  final PlayerController player;
+  final VoidCallback onOpenNowPlaying;
+
+  const MiniPlayer({
+    super.key,
+    required this.player,
+    required this.onOpenNowPlaying,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final track = player.currentTrack;
+    if (track == null) return const SizedBox.shrink();
+
+    final progress = player.duration.inMilliseconds > 0
+        ? (player.position.inMilliseconds / player.duration.inMilliseconds)
+            .clamp(0.0, 1.0)
+        : 0.0;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+      child: GestureDetector(
+        onTap: onOpenNowPlaying,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+            child: Container(
+              height: 58,
+              decoration: BoxDecoration(
+                color: const Color(0xCC242428),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0x22FFFFFF), width: 0.5),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x55000000),
+                    blurRadius: 16,
+                    offset: Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: Column(
+                children: [
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      child: Row(
+                        children: [
+                          ArtworkImage(
+                            thumbs: track.thumbs,
+                            size: 40,
+                            borderRadius: 6,
+                            cdnPx: 226,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  track.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: CupertinoColors.white,
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                if (track.artistLine.isNotEmpty)
+                                  Text(
+                                    track.artistLine,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: AppleMusicTheme.labelSecondaryDark,
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          if (player.loadingTrack)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 12),
+                              child: CupertinoActivityIndicator(radius: 9),
+                            )
+                          else
+                            CupertinoButton(
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              minimumSize: const Size(36, 36),
+                              onPressed: player.togglePlayPause,
+                              child: Icon(
+                                player.isPlaying
+                                    ? CupertinoIcons.pause_fill
+                                    : CupertinoIcons.play_fill,
+                                color: CupertinoColors.white,
+                                size: 22,
+                              ),
+                            ),
+                          CupertinoButton(
+                            padding: const EdgeInsets.only(left: 2, right: 4),
+                            minimumSize: const Size(36, 36),
+                            onPressed: player.skipNext,
+                            child: const Icon(
+                              CupertinoIcons.forward_fill,
+                              color: CupertinoColors.white,
+                              size: 20,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    height: 2,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: FractionallySizedBox(
+                        widthFactor: progress,
+                        child: Container(color: AppleMusicTheme.accent),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+

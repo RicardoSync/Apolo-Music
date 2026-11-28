@@ -1,0 +1,230 @@
+import 'package:flutter/cupertino.dart';
+
+import '../../app/apple_music_theme.dart';
+import '../../controller/download_controller.dart';
+import '../../controller/player_controller.dart';
+import '../../dto/download_dto.dart';
+import '../../dto/track_dto.dart';
+import 'artwork_image.dart';
+
+/// Apple Music-style song row with artwork, explicit badge, download state, and Cupertino action sheet.
+class TrackTile extends StatelessWidget {
+  final TrackDto track;
+  final PlayerController playerController;
+  final DownloadController downloadController;
+  final VoidCallback onTap;
+  final int? trackNumber;
+  final String? localCoverPath;
+
+  const TrackTile({
+    super.key,
+    required this.track,
+    required this.playerController,
+    required this.downloadController,
+    required this.onTap,
+    this.trackNumber,
+    this.localCoverPath,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isCurrent = playerController.currentTrack?.id == track.id;
+    final downloaded = downloadController.isDownloaded(track.id);
+    final task = downloadController.taskFor(track.id);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      onLongPress: () => _showActions(context, downloaded),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+        child: Row(
+          children: [
+            if (trackNumber != null)
+              SizedBox(
+                width: 28,
+                child: isCurrent
+                    ? const Icon(
+                        CupertinoIcons.waveform,
+                        color: AppleMusicTheme.accent,
+                        size: 16,
+                      )
+                    : Text(
+                        '$trackNumber',
+                        style: const TextStyle(
+                          color: AppleMusicTheme.labelSecondaryDark,
+                          fontSize: 15,
+                        ),
+                      ),
+              )
+            else
+              Stack(
+                alignment: Alignment.center,
+                children: [
+                  ArtworkImage(
+                    thumbs: track.thumbs,
+                    localCoverPath: localCoverPath,
+                    size: 48,
+                    borderRadius: 6,
+                    cdnPx: 226,
+                  ),
+                  if (isCurrent)
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: const Color(0x88000000),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: const Icon(
+                        CupertinoIcons.waveform,
+                        color: AppleMusicTheme.accent,
+                        size: 20,
+                      ),
+                    ),
+                ],
+              ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          track.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: isCurrent
+                                ? AppleMusicTheme.accent
+                                : AppleMusicTheme.labelPrimaryDark,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      if (track.explicit) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: AppleMusicTheme.labelTertiaryDark,
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                          child: const Text(
+                            'E',
+                            style: TextStyle(
+                              color: CupertinoColors.black,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      if (downloaded) ...[
+                        const Icon(
+                          CupertinoIcons.arrow_down_circle_fill,
+                          size: 13,
+                          color: AppleMusicTheme.labelSecondaryDark,
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Expanded(
+                        child: Text(
+                          track.artistLine.isNotEmpty
+                              ? track.artistLine
+                              : (track.album?.name ?? ''),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppleMusicTheme.labelSecondaryDark,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (task != null && task.status == DownloadStatus.downloading)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CupertinoActivityIndicator(radius: 8),
+                ),
+              ),
+            CupertinoButton(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              minimumSize: const Size(32, 32),
+              onPressed: () => _showActions(context, downloaded),
+              child: const Icon(
+                CupertinoIcons.ellipsis,
+                color: AppleMusicTheme.labelSecondaryDark,
+                size: 19,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showActions(BuildContext context, bool downloaded) {
+    showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: Text(track.title),
+        message: track.artistLine.isNotEmpty ? Text(track.artistLine) : null,
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.pop(ctx);
+              playerController.playNextInQueue(track);
+            },
+            child: const Text('Reproducir a continuación'),
+          ),
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.pop(ctx);
+              playerController.addToQueue(track);
+            },
+            child: const Text('Agregar a la cola'),
+          ),
+          if (!downloaded)
+            CupertinoActionSheetAction(
+              onPressed: () {
+                Navigator.pop(ctx);
+                downloadController.downloadTrack(track);
+              },
+              child: const Text('Descargar (.m4a + portada + letra)'),
+            )
+          else
+            CupertinoActionSheetAction(
+              isDestructiveAction: true,
+              onPressed: () {
+                Navigator.pop(ctx);
+                downloadController.deleteDownload(track.id);
+              },
+              child: const Text('Eliminar descarga'),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Cancelar'),
+        ),
+      ),
+    );
+  }
+}
+

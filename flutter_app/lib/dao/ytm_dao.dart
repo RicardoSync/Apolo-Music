@@ -1,0 +1,765 @@
+import '../dto/track_dto.dart';
+import 'innertube_dao.dart';
+
+enum SearchFilter {
+  songs('EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D'),
+  videos('EgWKAQIQAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D'),
+  albums('EgWKAQIYAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D'),
+  artists('EgWKAQIgAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D'),
+  playlists('EgeKAQQoADgBahIQAxAEEAkQDhAKEAUQERAQEBU%3D');
+
+  final String params;
+  const SearchFilter(this.params);
+}
+
+/// YouTube Music pages, search, radio, and lyrics tab DAO (ported from ytm-rs/src/ytm.rs).
+class YtmDao {
+  final InnerTubeDao _api;
+
+  YtmDao(this._api);
+
+  // ------------------------------------------------------------------ Home
+
+  Future<HomePageDto> fetchHome({String? params}) async {
+    final body = <String, dynamic>{'browseId': 'FEmusic_home'};
+    if (params != null && params.isNotEmpty) {
+      body['params'] = params;
+    }
+    final resp = await _api.call('browse', body);
+    return _parseHome(resp);
+  }
+
+  Future<HomePageDto> fetchHomeMore(String continuation) async {
+    final resp = await _api.call('browse', {'continuation': continuation});
+    final sec = _map(resp['continuationContents']?['sectionListContinuation']);
+    return HomePageDto(
+      shelves: _parseShelves(_list(sec['contents'])),
+      continuation: _continuation(sec),
+    );
+  }
+
+  HomePageDto _parseHome(Map<String, dynamic> v) {
+    final tabs = _list(v['contents']?['singleColumnBrowseResultsRenderer']?['tabs']);
+    final sec = tabs.isNotEmpty
+        ? _map(tabs[0]['tabRenderer']?['content']?['sectionListRenderer'])
+        : <String, dynamic>{};
+
+    final rawChips = _list(sec['header']?['chipCloudRenderer']?['chips']);
+    final chips = <ChipDto>[];
+    for (final c in rawChips) {
+      final r = _map(c['chipCloudChipRenderer']);
+      final title = _text(r['text']);
+      if (title == null || title.isEmpty) continue;
+      final selected = r['isSelected'] == true;
+      final ep = selected ? _map(r['onDeselectedCommand']) : _map(r['navigationEndpoint']);
+      final params = ep['browseEndpoint']?['params'] as String?;
+      chips.add(ChipDto(title: title, params: params, selected: selected));
+    }
+
+    return HomePageDto(
+      chips: chips,
+      shelves: _parseShelves(_list(sec['contents'])),
+      continuation: _continuation(sec),
+    );
+  }
+
+  // ------------------------------------------------------------------ Search
+
+  Future<SearchResultsDto> searchAll(String query) async {
+    final results = await Future.wait([
+      searchTracks(query, filter: SearchFilter.songs),
+      searchTracks(query, filter: SearchFilter.videos),
+      searchCards(query, filter: SearchFilter.albums),
+      searchCards(query, filter: SearchFilter.artists),
+      searchCards(query, filter: SearchFilter.playlists),
+    ]);
+    return SearchResultsDto(
+      query: query,
+      tracks: results[0] as List<TrackDto>,
+      videos: results[1] as List<TrackDto>,
+      albums: results[2] as List<CardDto>,
+      artists: results[3] as List<CardDto>,
+      playlists: results[4] as List<CardDto>,
+    );
+  }
+
+  Future<List<TrackDto>> searchTracks(
+    String query, {
+    SearchFilter filter = SearchFilter.songs,
+  }) async {
+    final resp = await _api.call('search', {
+      'query': query,
+      'params': filter.params,
+    });
+    final rows = _searchRows(resp);
+    return rows
+        .map((r) => _parseListItem(_map(r['musicResponsiveListItemRenderer'])))
+        .whereType<TrackDto>()
+        .toList();
+  }
+
+  Future<List<CardDto>> searchCards(
+    String query, {
+    required SearchFilter filter,
+  }) async {
+    final resp = await _api.call('search', {
+      'query': query,
+      'params': filter.params,
+    });
+    final rows = _searchRows(resp);
+    return rows
+        .map((r) => _parseListCard(_map(r['musicResponsiveListItemRenderer'])))
+        .whereType<CardDto>()
+        .toList();
+  }
+
+  Future<List<SearchSuggestionDto>> suggestions(String input) async {
+    if (input.trim().isEmpty) return const [];
+    final resp = await _api.call('music/get_search_suggestions', {'input': input});
+    final contents = _list(resp['contents']);
+    if (contents.isEmpty) return const [];
+    final items = _list(contents[0]['searchSuggestionsSectionRenderer']?['contents']);
+    final out = <SearchSuggestionDto>[];
+    for (final item in items) {
+      final hist = _map(item['historySuggestionRenderer']);
+      final r = hist.isNotEmpty ? hist : _map(item['searchSuggestionRenderer']);
+      final txt = _text(r['suggestion']);
+      if (txt != null && txt.isNotEmpty) {
+        out.add(SearchSuggestionDto(text: txt));
+      }
+    }
+    return out;
+  }
+
+  List<Map<String, dynamic>> _searchRows(Map<String, dynamic> v) {
+    final tabs = _list(v['contents']?['tabbedSearchResultsRenderer']?['tabs']);
+    if (tabs.isEmpty) return const [];
+    final sections = _list(
+      tabs[0]['tabRenderer']?['content']?['sectionListRenderer']?['contents'],
+    );
+    final rows = <Map<String, dynamic>>[];
+    for (final s in sections) {
+      for (final item in _list(s['musicShelfRenderer']?['contents'])) {
+        rows.add(_map(item));
+      }
+    }
+    return rows;
+  }
+
+  // ------------------------------------------------------------------ Album / Playlist
+
+  Future<CollectionDto> fetchCollection(String browseId, {required bool isAlbum}) async {
+    final id = (!isAlbum && !browseId.startsWith('VL') && !browseId.startsWith('MPRE'))
+        ? 'VL$browseId'
+        : browseId;
+    final resp = await _api.call('browse', {'browseId': id});
+
+    // Two-column or single-column layout
+    final twoCol = _map(resp['contents']?['twoColumnBrowseResultsRenderer']);
+    Map<String, dynamic> header = {};
+    List<dynamic> trackItems = [];
+
+    if (twoCol.isNotEmpty) {
+      final leftTabs = _list(twoCol['tabs']);
+      if (leftTabs.isNotEmpty) {
+        final leftContents = _list(
+          leftTabs[0]['tabRenderer']?['content']?['sectionListRenderer']?['contents'],
+        );
+        if (leftContents.isNotEmpty) {
+          header = _map(leftContents[0]['musicResponsiveHeaderRenderer']);
+        }
+      }
+      final rightSections = _list(
+        twoCol['secondaryContents']?['sectionListRenderer']?['contents'],
+      );
+      for (final sec in rightSections) {
+        final shelf = _map(sec['musicShelfRenderer']);
+        final plShelf = _map(sec['musicPlaylistShelfRenderer']);
+        if (shelf.isNotEmpty) {
+          trackItems.addAll(_list(shelf['contents']));
+        } else if (plShelf.isNotEmpty) {
+          trackItems.addAll(_list(plShelf['contents']));
+        }
+      }
+    } else {
+      header = _map(resp['header']?['musicDetailHeaderRenderer']);
+      final tabs = _list(resp['contents']?['singleColumnBrowseResultsRenderer']?['tabs']);
+      if (tabs.isNotEmpty) {
+        final secs = _list(
+          tabs[0]['tabRenderer']?['content']?['sectionListRenderer']?['contents'],
+        );
+        for (final sec in secs) {
+          trackItems.addAll(_list(sec['musicShelfRenderer']?['contents']));
+          trackItems.addAll(_list(sec['musicPlaylistShelfRenderer']?['contents']));
+        }
+      }
+    }
+
+    final title = _text(header['title']) ?? '';
+    final subtitle = _text(header['subtitle']) ?? '';
+    final description = _text(header['description']?['musicDescriptionShelfRenderer']?['description']) ??
+        _text(header['description']);
+    final thumbs = _parseThumbs(
+      header['thumbnail']?['musicThumbnailRenderer']?['thumbnail'] ??
+          header['thumbnail']?['croppedSquareThumbnailRenderer']?['thumbnail'],
+    );
+    final headerArtists = _parseLinks(header['straplineTextOne'] ?? header['subtitle']);
+
+    final tracks = <TrackDto>[];
+    var trackNum = 1;
+    for (final raw in trackItems) {
+      final r = _map(raw['musicResponsiveListItemRenderer']);
+      final t = _parseListItem(
+        r,
+        fallbackAlbum: isAlbum && title.isNotEmpty
+            ? MediaLinkDto(name: title, id: browseId)
+            : null,
+        fallbackArtists: headerArtists,
+        fallbackThumbs: thumbs,
+        fallbackTrackNr: isAlbum ? trackNum : null,
+      );
+      if (t != null) {
+        tracks.add(t);
+        trackNum++;
+      }
+    }
+
+    return CollectionDto(
+      id: browseId,
+      isAlbum: isAlbum,
+      title: title,
+      subtitle: subtitle,
+      artists: headerArtists,
+      description: description,
+      thumbs: thumbs,
+      tracks: tracks,
+      count: tracks.length,
+    );
+  }
+
+  // ------------------------------------------------------------------ Artist
+
+  Future<ArtistPageDto> fetchArtist(String browseId) async {
+    final resp = await _api.call('browse', {'browseId': browseId});
+    final header = _map(resp['header']?['musicImmersiveHeaderRenderer']).isNotEmpty
+        ? _map(resp['header']?['musicImmersiveHeaderRenderer'])
+        : _map(resp['header']?['musicVisualHeaderRenderer']);
+
+    final name = _text(header['title']) ?? '';
+    final description = _text(header['description']);
+    final banner = _parseThumbs(
+      header['thumbnail']?['musicThumbnailRenderer']?['thumbnail'],
+    );
+    final subs = _text(
+      header['subscriptionButton']?['subscribeButtonRenderer']?['subscriberCountText'],
+    );
+
+    final tabs = _list(resp['contents']?['singleColumnBrowseResultsRenderer']?['tabs']);
+    final sections = tabs.isNotEmpty
+        ? _list(tabs[0]['tabRenderer']?['content']?['sectionListRenderer']?['contents'])
+        : const [];
+
+    final topSongs = <TrackDto>[];
+    final albums = <CardDto>[];
+    final singles = <CardDto>[];
+    final playlists = <CardDto>[];
+    final similar = <CardDto>[];
+
+    for (final sec in sections) {
+      final musicShelf = _map(sec['musicShelfRenderer']);
+      if (musicShelf.isNotEmpty) {
+        for (final item in _list(musicShelf['contents'])) {
+          final t = _parseListItem(_map(item['musicResponsiveListItemRenderer']));
+          if (t != null) topSongs.add(t);
+        }
+        continue;
+      }
+
+      final carousel = _map(sec['musicCarouselShelfRenderer']);
+      if (carousel.isNotEmpty) {
+        final shelfTitle = (_text(
+                  carousel['header']?['musicCarouselShelfBasicHeaderRenderer']?['title'],
+                ) ??
+                '')
+            .toLowerCase();
+        final cards = _list(carousel['contents'])
+            .map((e) => _parseTwoRowCard(_map(e['musicTwoRowItemRenderer'])))
+            .whereType<CardDto>()
+            .toList();
+        if (shelfTitle.contains('album') || shelfTitle.contains('álbum')) {
+          albums.addAll(cards);
+        } else if (shelfTitle.contains('single') || shelfTitle.contains('sencillo')) {
+          singles.addAll(cards);
+        } else if (shelfTitle.contains('similar') ||
+            shelfTitle.contains('fans') ||
+            shelfTitle.contains('parecido')) {
+          similar.addAll(cards);
+        } else {
+          playlists.addAll(cards);
+        }
+      }
+    }
+
+    return ArtistPageDto(
+      id: browseId,
+      name: name,
+      banner: banner,
+      subscribersText: subs,
+      description: description,
+      topSongs: topSongs,
+      albums: albums,
+      singles: singles,
+      playlists: playlists,
+      similar: similar,
+    );
+  }
+
+  // ------------------------------------------------------------------ Radio
+
+  Future<List<TrackDto>> fetchRadio(String videoId, {int limit = 25}) async {
+    final resp = await _api.call('next', {
+      'playlistId': 'RDAMVM$videoId',
+      'params': 'wAEB8gECeAE%3D',
+      'enablePersistentPlaylistPanel': true,
+      'isAudioOnly': true,
+      'tunerSettingValue': 'AUTOMIX_SETTING_NORMAL',
+    });
+
+    final panel = _map(
+      resp['contents']?['singleColumnMusicWatchNextResultsRenderer']?['tabbedRenderer']
+          ?['watchNextTabbedResultsRenderer']?['tabs']?[0]?['tabRenderer']?['content']
+          ?['musicQueueRenderer']?['content']?['playlistPanelRenderer'],
+    );
+    final items = _list(panel['contents']);
+    final tracks = <TrackDto>[];
+    for (final raw in items) {
+      var r = _map(raw['playlistPanelVideoRenderer']);
+      if (r.isEmpty) {
+        r = _map(
+          raw['playlistPanelVideoWrapperRenderer']?['primaryRenderer']
+              ?['playlistPanelVideoRenderer'],
+        );
+      }
+      final t = _parsePanelItem(r);
+      if (t != null && t.id != videoId) {
+        tracks.add(t);
+        if (tracks.length >= limit) break;
+      }
+    }
+    return tracks;
+  }
+
+  // ------------------------------------------------------------------ YTM Lyrics Tab
+
+  /// Fetches plain lyrics from YouTube Music's own Lyrics tab (`MPLY...`).
+  Future<String?> fetchYoutubeLyrics(String videoId) async {
+    final watch = await _api.call('next', {'videoId': videoId});
+    final tabs = _list(
+      watch['contents']?['singleColumnMusicWatchNextResultsRenderer']?['tabbedRenderer']
+          ?['watchNextTabbedResultsRenderer']?['tabs'],
+    );
+    String? lyricsBrowseId;
+    for (final t in tabs) {
+      final bid =
+          t['tabRenderer']?['endpoint']?['browseEndpoint']?['browseId'] as String?;
+      if (bid != null && bid.startsWith('MPLY')) {
+        lyricsBrowseId = bid;
+        break;
+      }
+    }
+    if (lyricsBrowseId == null) return null;
+
+    final page = await _api.call('browse', {'browseId': lyricsBrowseId});
+    final contents = _list(page['contents']?['sectionListRenderer']?['contents']);
+    final buf = StringBuffer();
+    for (final s in contents) {
+      final runs = _list(
+        s['musicDescriptionShelfRenderer']?['description']?['runs'],
+      );
+      for (final run in runs) {
+        final txt = run['text'] as String?;
+        if (txt != null) buf.write(txt);
+      }
+    }
+    final text = buf.toString().trim();
+    return text.isEmpty ? null : text;
+  }
+
+  /// Cleans track title and picks first artist for name-based lyrics matching (LRCLib).
+  static (String bareSong, String mainArtist) lyricsNames(TrackDto t) {
+    var title = t.title.trim();
+    // Strip "(Official Video)", "[Official Audio]", "(Lyrics)", etc.
+    title = title.replaceAll(
+      RegExp(
+        r'\s*[\(\[]\s*(official\s*(music\s*)?(video|audio|lyric\s*video|visualizer)|lyrics?|audio|hd|4k|remastered\s*\d*)\s*[\)\]]',
+        caseSensitive: false,
+      ),
+      '',
+    );
+    // Strip "(feat. ...)" / "(ft. ...)"
+    title = title.replaceAll(
+      RegExp(r'\s*[\(\[]\s*(feat\.?|ft\.?|featuring)\s+[^\)\]]+[\)\]]', caseSensitive: false),
+      '',
+    );
+    // Strip leading "Artist - "
+    final firstArtist = t.artists.isNotEmpty ? t.artists.first.name.trim() : '';
+    if (firstArtist.isNotEmpty &&
+        title.toLowerCase().startsWith('${firstArtist.toLowerCase()} - ')) {
+      title = title.substring(firstArtist.length + 3);
+    }
+    return (title.trim(), firstArtist);
+  }
+
+  // ------------------------------------------------------------------ Parsers
+
+  List<ShelfDto> _parseShelves(List<dynamic> contents) {
+    final out = <ShelfDto>[];
+    for (final item in contents) {
+      final carousel = _map(item['musicCarouselShelfRenderer']);
+      if (carousel.isEmpty) continue;
+      final header =
+          _map(carousel['header']?['musicCarouselShelfBasicHeaderRenderer']);
+      final title = _text(header['title']) ?? '';
+      if (title.isEmpty) continue;
+      final strapline = _text(header['strapline']);
+      final rawItems = _list(carousel['contents']);
+      if (rawItems.isEmpty) continue;
+
+      final hasResponsive = rawItems.any((e) => e['musicResponsiveListItemRenderer'] != null);
+      if (hasResponsive) {
+        final tracks = rawItems
+            .map((e) => _parseListItem(_map(e['musicResponsiveListItemRenderer'])))
+            .whereType<TrackDto>()
+            .toList();
+        if (tracks.isNotEmpty) {
+          final rows = (carousel['numItemsPerColumn'] is String)
+              ? int.tryParse(carousel['numItemsPerColumn'] as String) ?? 4
+              : (carousel['numItemsPerColumn'] as num?)?.toInt() ?? 4;
+          out.add(ShelfDto.songs(
+            title: title,
+            strapline: strapline,
+            tracks: tracks,
+            rows: rows.clamp(1, 5),
+          ));
+        }
+      } else {
+        final cards = rawItems
+            .map((e) => _parseTwoRowCard(_map(e['musicTwoRowItemRenderer'])))
+            .whereType<CardDto>()
+            .toList();
+        if (cards.isNotEmpty) {
+          out.add(ShelfDto.cards(
+            title: title,
+            strapline: strapline,
+            cards: cards,
+          ));
+        }
+      }
+    }
+    return out;
+  }
+
+  TrackDto? _parseListItem(
+    Map<String, dynamic> r, {
+    MediaLinkDto? fallbackAlbum,
+    List<MediaLinkDto> fallbackArtists = const [],
+    List<ThumbDto> fallbackThumbs = const [],
+    int? fallbackTrackNr,
+  }) {
+    if (r.isEmpty) return null;
+    final flex = _list(r['flexColumns']);
+    if (flex.isEmpty) return null;
+
+    final col0 = _map(flex[0]['musicResponsiveListItemFlexColumnRenderer']?['text']);
+    final title = _text(col0);
+    if (title == null || title.isEmpty) return null;
+
+    final videoId = _extractVideoId(r, col0);
+    if (videoId == null || videoId.isEmpty) return null;
+
+    final artists = <MediaLinkDto>[];
+    MediaLinkDto? album = fallbackAlbum;
+    int? durationSecs;
+    int? plays;
+
+    for (var i = 1; i < flex.length; i++) {
+      final colText = _map(flex[i]['musicResponsiveListItemFlexColumnRenderer']?['text']);
+      for (final run in _list(colText['runs'])) {
+        final txt = (run['text'] as String?)?.trim() ?? '';
+        if (txt.isEmpty || txt == '•' || txt == '&' || txt == ',') continue;
+        final browseId = run['navigationEndpoint']?['browseEndpoint']?['browseId'] as String?;
+        final pageType = run['navigationEndpoint']?['browseEndpoint']
+            ?['browseEndpointContextSupportedConfigs']?['browseEndpointContextMusicConfig']
+            ?['pageType'] as String?;
+
+        if (pageType == 'MUSIC_PAGE_TYPE_ARTIST' ||
+            (browseId != null && browseId.startsWith('UC'))) {
+          artists.add(MediaLinkDto(name: txt, id: browseId));
+        } else if (pageType == 'MUSIC_PAGE_TYPE_ALBUM' ||
+            (browseId != null && browseId.startsWith('MPRE'))) {
+          album = MediaLinkDto(name: txt, id: browseId);
+        } else {
+          final parsedDur = _parseDuration(txt);
+          if (parsedDur != null) {
+            durationSecs = parsedDur;
+          } else if (txt.toLowerCase().contains('play') ||
+              txt.toLowerCase().contains('reproduccion') ||
+              txt.toLowerCase().contains('view') ||
+              txt.toLowerCase().contains('vista')) {
+            plays = _parseCompactCount(txt);
+          } else if (artists.isEmpty &&
+              !_isKindLabel(txt) &&
+              browseId == null &&
+              i == 1) {
+            artists.add(MediaLinkDto(name: txt));
+          }
+        }
+      }
+    }
+
+    // Duration may also be in fixedColumns
+    for (final fixed in _list(r['fixedColumns'])) {
+      final txt = _text(fixed['musicResponsiveListItemFixedColumnRenderer']?['text']);
+      if (txt != null) {
+        durationSecs ??= _parseDuration(txt);
+      }
+    }
+
+    final thumbs = _parseThumbs(
+      r['thumbnail']?['musicThumbnailRenderer']?['thumbnail'],
+    );
+    final explicit = _list(r['badges']).any(
+      (b) => b['musicInlineBadgeRenderer']?['icon']?['iconType'] == 'MUSIC_EXPLICIT_BADGE',
+    );
+    final vType = _extractVideoType(r, col0);
+    final isMusicVideo = vType == 'MUSIC_VIDEO_TYPE_OMV';
+    final isVideo = isMusicVideo || vType == 'MUSIC_VIDEO_TYPE_UGC';
+
+    return TrackDto(
+      id: videoId,
+      title: title,
+      artists: artists.isNotEmpty ? artists : fallbackArtists,
+      album: album,
+      durationSeconds: durationSecs,
+      thumbs: thumbs.isNotEmpty ? thumbs : fallbackThumbs,
+      trackNr: fallbackTrackNr,
+      plays: plays,
+      musicVideo: isMusicVideo,
+      video: isVideo,
+      explicit: explicit,
+    );
+  }
+
+  CardDto? _parseListCard(Map<String, dynamic> r) {
+    if (r.isEmpty) return null;
+    final browseId = r['navigationEndpoint']?['browseEndpoint']?['browseId'] as String?;
+    if (browseId == null || browseId.isEmpty) return null;
+
+    final flex = _list(r['flexColumns']);
+    if (flex.isEmpty) return null;
+    final title = _text(flex[0]['musicResponsiveListItemFlexColumnRenderer']?['text']);
+    if (title == null || title.isEmpty) return null;
+    final subtitle = flex.length > 1
+        ? (_text(flex[1]['musicResponsiveListItemFlexColumnRenderer']?['text']) ?? '')
+        : '';
+    final thumbs = _parseThumbs(
+      r['thumbnail']?['musicThumbnailRenderer']?['thumbnail'],
+    );
+    final target = _targetFromBrowseId(browseId, r['navigationEndpoint']);
+    if (target == null) return null;
+
+    return CardDto(
+      title: title,
+      subtitle: subtitle,
+      thumbs: thumbs,
+      target: target,
+      round: target.kind == TargetKind.artist,
+    );
+  }
+
+  CardDto? _parseTwoRowCard(Map<String, dynamic> r) {
+    if (r.isEmpty) return null;
+    final title = _text(r['title']);
+    if (title == null || title.isEmpty) return null;
+    final subtitle = _text(r['subtitle']) ?? '';
+    final thumbs = _parseThumbs(
+      r['thumbnailRenderer']?['musicThumbnailRenderer']?['thumbnail'],
+    );
+    final nav = _map(r['navigationEndpoint']);
+    final watchId = nav['watchEndpoint']?['videoId'] as String?;
+    if (watchId != null && watchId.isNotEmpty) {
+      final track = TrackDto(
+        id: watchId,
+        title: title,
+        artists: _parseLinks(r['subtitle']),
+        thumbs: thumbs,
+      );
+      return CardDto(
+        title: title,
+        subtitle: subtitle,
+        thumbs: thumbs,
+        target: TargetDto.song(track),
+      );
+    }
+    final browseId = nav['browseEndpoint']?['browseId'] as String?;
+    if (browseId == null || browseId.isEmpty) return null;
+    final target = _targetFromBrowseId(browseId, nav);
+    if (target == null) return null;
+
+    return CardDto(
+      title: title,
+      subtitle: subtitle,
+      thumbs: thumbs,
+      target: target,
+      round: target.kind == TargetKind.artist,
+    );
+  }
+
+  TrackDto? _parsePanelItem(Map<String, dynamic> r) {
+    if (r.isEmpty) return null;
+    final id = r['videoId'] as String?;
+    final title = _text(r['title']);
+    if (id == null || id.isEmpty || title == null || title.isEmpty) return null;
+    final artists = _parseLinks(r['shortBylineText'] ?? r['longBylineText']);
+    final dur = _parseDuration(_text(r['lengthText']) ?? '');
+    final thumbs = _parseThumbs(r['thumbnail']);
+    return TrackDto(
+      id: id,
+      title: title,
+      artists: artists,
+      durationSeconds: dur,
+      thumbs: thumbs,
+    );
+  }
+
+  TargetDto? _targetFromBrowseId(String browseId, dynamic nav) {
+    final pageType = nav?['browseEndpoint']?['browseEndpointContextSupportedConfigs']
+        ?['browseEndpointContextMusicConfig']?['pageType'] as String?;
+    if (pageType == 'MUSIC_PAGE_TYPE_ARTIST' || browseId.startsWith('UC')) {
+      return TargetDto.artist(browseId);
+    }
+    if (pageType == 'MUSIC_PAGE_TYPE_ALBUM' || browseId.startsWith('MPRE')) {
+      return TargetDto.album(browseId);
+    }
+    if (pageType == 'MUSIC_PAGE_TYPE_PLAYLIST' ||
+        browseId.startsWith('VL') ||
+        browseId.startsWith('RD') ||
+        browseId.startsWith('PL') ||
+        browseId.startsWith('OL')) {
+      return TargetDto.playlist(browseId);
+    }
+    return null;
+  }
+
+  String? _extractVideoId(Map<String, dynamic> r, Map<String, dynamic> col0) {
+    final overlayId = r['overlay']?['musicItemThumbnailOverlayRenderer']?['content']
+        ?['musicPlayButtonRenderer']?['playNavigationEndpoint']?['watchEndpoint']
+        ?['videoId'] as String?;
+    if (overlayId != null && overlayId.isNotEmpty) return overlayId;
+
+    for (final run in _list(col0['runs'])) {
+      final id = run['navigationEndpoint']?['watchEndpoint']?['videoId'] as String?;
+      if (id != null && id.isNotEmpty) return id;
+    }
+    return r['playlistItemData']?['videoId'] as String?;
+  }
+
+  String? _extractVideoType(Map<String, dynamic> r, Map<String, dynamic> col0) {
+    final ep = r['overlay']?['musicItemThumbnailOverlayRenderer']?['content']
+        ?['musicPlayButtonRenderer']?['playNavigationEndpoint'];
+    final t1 = ep?['watchEndpoint']?['watchEndpointMusicSupportedConfigs']
+        ?['watchEndpointMusicConfig']?['musicVideoType'] as String?;
+    if (t1 != null) return t1;
+    for (final run in _list(col0['runs'])) {
+      final t2 = run['navigationEndpoint']?['watchEndpoint']
+          ?['watchEndpointMusicSupportedConfigs']?['watchEndpointMusicConfig']
+          ?['musicVideoType'] as String?;
+      if (t2 != null) return t2;
+    }
+    return null;
+  }
+
+  List<MediaLinkDto> _parseLinks(dynamic obj) {
+    final out = <MediaLinkDto>[];
+    for (final run in _list(_map(obj)['runs'])) {
+      final txt = (run['text'] as String?)?.trim() ?? '';
+      if (txt.isEmpty || txt == '•' || txt == '&' || txt == ',' || _isKindLabel(txt)) {
+        continue;
+      }
+      final bid = run['navigationEndpoint']?['browseEndpoint']?['browseId'] as String?;
+      if (bid != null && bid.startsWith('MPRE')) continue;
+      if (_parseDuration(txt) != null) continue;
+      if (RegExp(r'^\d{4}$').hasMatch(txt)) continue;
+      out.add(MediaLinkDto(name: txt, id: bid));
+    }
+    return out;
+  }
+
+  List<ThumbDto> _parseThumbs(dynamic obj) {
+    final thumbs = _list(_map(obj)['thumbnails']);
+    return thumbs
+        .map((e) => ThumbDto.fromJson(_map(e)))
+        .where((t) => t.url.isNotEmpty)
+        .toList();
+  }
+
+  String? _continuation(Map<String, dynamic> sec) {
+    final conts = _list(sec['continuations']);
+    if (conts.isEmpty) return null;
+    return conts[0]['nextContinuationData']?['continuation'] as String?;
+  }
+
+  static bool _isKindLabel(String s) {
+    final low = s.toLowerCase();
+    return low == 'song' ||
+        low == 'canción' ||
+        low == 'video' ||
+        low == 'album' ||
+        low == 'álbum' ||
+        low == 'single' ||
+        low == 'sencillo' ||
+        low == 'ep' ||
+        low == 'playlist';
+  }
+
+  static int? _parseDuration(String s) {
+    final parts = s.trim().split(':');
+    if (parts.length < 2 || parts.length > 3) return null;
+    final nums = parts.map(int.tryParse).toList();
+    if (nums.any((n) => n == null)) return null;
+    if (nums.length == 2) return nums[0]! * 60 + nums[1]!;
+    return nums[0]! * 3600 + nums[1]! * 60 + nums[2]!;
+  }
+
+  static int? _parseCompactCount(String s) {
+    final m = RegExp(r'([\d.,]+)\s*([KMBkmb])?').firstMatch(s);
+    if (m == null) return null;
+    final val = double.tryParse(m.group(1)!.replaceAll(',', '.'));
+    if (val == null) return null;
+    final suffix = (m.group(2) ?? '').toUpperCase();
+    final mul = switch (suffix) {
+      'K' => 1e3,
+      'M' => 1e6,
+      'B' => 1e9,
+      _ => 1.0,
+    };
+    return (val * mul).round();
+  }
+
+  static String? _text(dynamic obj) {
+    if (obj is String) return obj;
+    if (obj is! Map) return null;
+    if (obj['simpleText'] is String) return obj['simpleText'] as String;
+    final runs = obj['runs'];
+    if (runs is List) {
+      return runs.map((r) => (r is Map ? r['text']?.toString() ?? '' : '')).join();
+    }
+    return null;
+  }
+
+  static Map<String, dynamic> _map(dynamic v) =>
+      v is Map<String, dynamic> ? v : const <String, dynamic>{};
+
+  static List<dynamic> _list(dynamic v) => v is List ? v : const [];
+}
+

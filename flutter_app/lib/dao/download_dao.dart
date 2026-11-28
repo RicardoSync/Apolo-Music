@@ -1,0 +1,269 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+
+import '../dto/download_dto.dart';
+import '../dto/lyrics_dto.dart';
+import '../dto/track_dto.dart';
+import 'art_dao.dart';
+import 'lyrics_dao.dart';
+import 'stream_dao.dart';
+
+/// Local offline downloads DAO: downloads AAC `.m4a` in 256 KiB `&range=` chunks
+/// (with `ftyp` dash -> M4A patch), saves 1200px cover art, persists atomic
+/// `downloads.json` and offline lyrics JSON (ported from ytm-rs/src/downloads.rs).
+class DownloadDao {
+  static const int _chunkSize = 256 * 1024;
+
+  final StreamDao _streamDao;
+  final LyricsDao _lyricsDao;
+  final http.Client _http;
+
+  Directory? _rootDir;
+  Map<String, DownloadEntryDto> _index = {};
+  bool _initialized = false;
+
+  DownloadDao(this._streamDao, this._lyricsDao, {http.Client? client})
+      : _http = client ?? http.Client();
+
+  Future<void> init() async {
+    if (_initialized) return;
+    final appDir = await getApplicationDocumentsDirectory();
+    _rootDir = Directory('${appDir.path}/ytm_downloads');
+    await _rootDir!.create(recursive: true);
+    await Directory('${_rootDir!.path}/audio').create(recursive: true);
+    await Directory('${_rootDir!.path}/covers').create(recursive: true);
+    await Directory('${_rootDir!.path}/lyrics').create(recursive: true);
+    await _loadIndex();
+    _initialized = true;
+  }
+
+  List<DownloadEntryDto> get allDownloads {
+    final list = _index.values
+        .where((e) => File(e.audioPath).existsSync())
+        .toList()
+      ..sort((a, b) => b.downloadedAt.compareTo(a.downloadedAt));
+    return list;
+  }
+
+  bool isDownloaded(String videoId) {
+    final e = _index[videoId];
+    return e != null && File(e.audioPath).existsSync();
+  }
+
+  DownloadEntryDto? getEntry(String videoId) {
+    final e = _index[videoId];
+    if (e != null && File(e.audioPath).existsSync()) return e;
+    return null;
+  }
+
+  /// Downloads audio (.m4a), 1200×1200 cover, and offline lyrics for [track].
+  Future<DownloadEntryDto> downloadTrack(
+    TrackDto track, {
+    void Function(double progress)? onProgress,
+  }) async {
+    await init();
+    final existing = getEntry(track.id);
+    if (existing != null) {
+      onProgress?.call(1.0);
+      return existing;
+    }
+
+    // Downloads always take AAC (preferOpus: false) so the file is standard .m4a
+    final stream = await _streamDao.resolveAudio(track.id, preferOpus: false);
+    if (stream.isHls) {
+      throw Exception('Esta canción solo está disponible en HLS y no admite descarga directa .m4a');
+    }
+
+    final audioBytes = await _downloadChunked(
+      stream.urlOrPath,
+      headers: stream.headers,
+      totalSize: stream.sizeBytes,
+      onProgress: (p) => onProgress?.call(p * 0.85),
+    );
+
+    // Patch YouTube DASH brand (`dash` -> `M4A `) in ftyp header bytes 8..12
+    final isMp4 = audioBytes.length >= 12 &&
+        audioBytes[4] == 0x66 && // f
+        audioBytes[5] == 0x74 && // t
+        audioBytes[6] == 0x79 && // y
+        audioBytes[7] == 0x70; // p
+    if (isMp4 &&
+        audioBytes[8] == 0x64 && // d
+        audioBytes[9] == 0x61 && // a
+        audioBytes[10] == 0x73 && // s
+        audioBytes[11] == 0x68) {
+      audioBytes[8] = 0x4D; // M
+      audioBytes[9] = 0x34; // 4
+      audioBytes[10] = 0x41; // A
+      audioBytes[11] = 0x20; // ' '
+    }
+
+    final ext = isMp4 ? 'm4a' : 'webm';
+    final safeId = _safeFileName(track.id);
+    final audioFile = File('${_rootDir!.path}/audio/$safeId.$ext');
+    final partFile = File('${audioFile.path}.part');
+    await partFile.writeAsBytes(audioBytes, flush: true);
+    await partFile.rename(audioFile.path);
+
+    onProgress?.call(0.90);
+
+    // Download 1200×1200 cover art
+    String? coverPath;
+    final coverUrl = ArtDao.bestCoverUrl(track.thumbs, px: 1200);
+    if (coverUrl != null) {
+      try {
+        final coverResp = await _http
+            .get(Uri.parse(coverUrl))
+            .timeout(const Duration(seconds: 15));
+        if (coverResp.statusCode >= 200 && coverResp.statusCode < 300) {
+          final cf = File('${_rootDir!.path}/covers/$safeId.jpg');
+          await cf.writeAsBytes(coverResp.bodyBytes, flush: true);
+          coverPath = cf.path;
+        }
+      } catch (_) {}
+    }
+
+    onProgress?.call(0.95);
+
+    // Fetch and cache offline lyrics
+    try {
+      final lyricsSet = await _lyricsDao.fetchLyrics(track);
+      if (!lyricsSet.isEmpty) {
+        await saveOfflineLyrics(track.id, lyricsSet);
+      }
+    } catch (_) {}
+
+    final entry = DownloadEntryDto(
+      videoId: track.id,
+      audioPath: audioFile.path,
+      coverPath: coverPath,
+      durationMs: stream.durationMs > 0
+          ? stream.durationMs
+          : (track.durationSeconds ?? 0) * 1000,
+      loudnessDb: stream.loudnessDb,
+      track: track,
+      downloadedAt: DateTime.now(),
+    );
+
+    _index[track.id] = entry;
+    await _saveIndex();
+    onProgress?.call(1.0);
+    return entry;
+  }
+
+  /// Downloads [url] in 256 KiB `&range=start-end` chunks (matching `ytm-rs/src/stream.rs`)
+  /// so YouTube's single-GET throttling never stalls or aborts the download.
+  Future<Uint8List> _downloadChunked(
+    String url, {
+    required Map<String, String> headers,
+    required int totalSize,
+    void Function(double)? onProgress,
+  }) async {
+    final builder = BytesBuilder(copy: false);
+    var cursor = 0;
+    var activeUrl = url;
+
+    if (totalSize > 0) {
+      while (cursor < totalSize) {
+        final end = math.min(cursor + _chunkSize - 1, totalSize - 1);
+        final res = await _streamDao.fetchRangeChunk(
+          activeUrl,
+          cursor,
+          end,
+          headers: headers,
+        );
+        activeUrl = res.usedUrl;
+        if (res.bytes.isEmpty) break;
+        builder.add(res.bytes);
+        cursor += res.bytes.length;
+        onProgress?.call((cursor / totalSize).clamp(0.0, 1.0));
+      }
+      if (builder.length < totalSize * 0.95) {
+        throw Exception('Descarga incompleta (${builder.length}/$totalSize bytes)');
+      }
+      return builder.takeBytes();
+    }
+
+    // Fallback when contentLength is unknown
+    while (true) {
+      final end = cursor + _chunkSize - 1;
+      final res = await _streamDao.fetchRangeChunk(
+        activeUrl,
+        cursor,
+        end,
+        headers: headers,
+      );
+      activeUrl = res.usedUrl;
+      if (res.bytes.isEmpty) break;
+      builder.add(res.bytes);
+      cursor += res.bytes.length;
+      if (res.bytes.length < _chunkSize) break;
+    }
+    return builder.takeBytes();
+  }
+
+  Future<void> deleteDownload(String videoId) async {
+    await init();
+    final entry = _index.remove(videoId);
+    if (entry != null) {
+      final af = File(entry.audioPath);
+      if (await af.exists()) await af.delete();
+      if (entry.coverPath != null) {
+        final cf = File(entry.coverPath!);
+        if (await cf.exists()) await cf.delete();
+      }
+      final lf = File('${_rootDir!.path}/lyrics/${_safeFileName(videoId)}.json');
+      if (await lf.exists()) await lf.delete();
+      await _saveIndex();
+    }
+  }
+
+  Future<void> saveOfflineLyrics(String videoId, LyricsSetDto set) async {
+    await init();
+    if (set.isEmpty) return;
+    final file = File('${_rootDir!.path}/lyrics/${_safeFileName(videoId)}.json');
+    await file.writeAsString(jsonEncode(set.toJson()), flush: true);
+  }
+
+  Future<LyricsSetDto?> loadOfflineLyrics(String videoId) async {
+    await init();
+    final file = File('${_rootDir!.path}/lyrics/${_safeFileName(videoId)}.json');
+    if (!await file.exists()) return null;
+    try {
+      final map = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      final set = LyricsSetDto.fromJson(map);
+      return set.isEmpty ? null : set;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _loadIndex() async {
+    final file = File('${_rootDir!.path}/downloads.json');
+    if (!await file.exists()) return;
+    try {
+      final raw = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      _index = raw.map(
+        (k, v) => MapEntry(k, DownloadEntryDto.fromJson(v as Map<String, dynamic>)),
+      );
+    } catch (_) {
+      _index = {};
+    }
+  }
+
+  Future<void> _saveIndex() async {
+    final file = File('${_rootDir!.path}/downloads.json');
+    final tmp = File('${_rootDir!.path}/downloads.json.tmp');
+    final encoded = jsonEncode(_index.map((k, v) => MapEntry(k, v.toJson())));
+    await tmp.writeAsString(encoded, flush: true);
+    await tmp.rename(file.path);
+  }
+
+  static String _safeFileName(String s) =>
+      s.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+}

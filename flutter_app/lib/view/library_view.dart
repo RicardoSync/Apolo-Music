@@ -1,0 +1,253 @@
+import 'package:flutter/cupertino.dart';
+
+import '../app/apple_music_theme.dart';
+import '../controller/download_controller.dart';
+import '../controller/player_controller.dart';
+import '../dto/download_dto.dart';
+import 'about_view.dart';
+import 'widgets/track_tile.dart';
+
+/// Apple Music-style "Biblioteca" tab focused on Offline Downloads (.m4a + covers + lyrics)
+/// and active download progress.
+class LibraryView extends StatelessWidget {
+  final DownloadController downloads;
+  final PlayerController player;
+
+  const LibraryView({
+    super.key,
+    required this.downloads,
+    required this.player,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return CupertinoPageScaffold(
+      child: ListenableBuilder(
+        listenable: Listenable.merge([downloads, player]),
+        builder: (context, _) {
+          final entries = downloads.downloads;
+          final tasks = downloads.activeTasks.values.toList();
+          final offlineTracks = entries.map((e) => e.track).toList();
+
+          return CustomScrollView(
+            slivers: [
+              CupertinoSliverNavigationBar(
+                largeTitle: const Text('Biblioteca'),
+                border: null,
+                trailing: CupertinoButton(
+                  padding: EdgeInsets.zero,
+                  onPressed: () => AboutView.open(context),
+                  child: const Icon(
+                    CupertinoIcons.info_circle,
+                    color: AppleMusicTheme.accent,
+                    size: 24,
+                  ),
+                ),
+              ),
+              if (tasks.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Descargando',
+                          style: TextStyle(
+                            color: CupertinoColors.white,
+                            fontSize: 19,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        for (final t in tasks) _buildActiveTaskTile(t),
+                      ],
+                    ),
+                  ),
+                ),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        CupertinoIcons.arrow_down_circle_fill,
+                        color: AppleMusicTheme.accent,
+                        size: 22,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Descargas (${entries.length})',
+                        style: const TextStyle(
+                          color: CupertinoColors.white,
+                          fontSize: 21,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const Spacer(),
+                      if (offlineTracks.isNotEmpty)
+                        CupertinoButton(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          minimumSize: Size.zero,
+                          color: AppleMusicTheme.surfaceDark,
+                          borderRadius: BorderRadius.circular(14),
+                          onPressed: () =>
+                              player.playQueue(offlineTracks, shuffled: true),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(CupertinoIcons.shuffle,
+                                  size: 14, color: AppleMusicTheme.accent),
+                              SizedBox(width: 5),
+                              Text(
+                                'Aleatorio',
+                                style: TextStyle(
+                                  color: AppleMusicTheme.accent,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              if (entries.isEmpty)
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(32),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            CupertinoIcons.cloud_download,
+                            size: 48,
+                            color: AppleMusicTheme.labelTertiaryDark,
+                          ),
+                          SizedBox(height: 12),
+                          Text(
+                            'Sin descargas todavía',
+                            style: TextStyle(
+                              color: CupertinoColors.white,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          SizedBox(height: 6),
+                          Text(
+                            'Toca "•••" en cualquier canción para guardarla en .m4a con su portada y letras para escuchar sin conexión.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: AppleMusicTheme.labelSecondaryDark,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              else ...[
+                SliverList(
+                  delegate: SliverChildBuilderDelegate(
+                    (context, i) {
+                      final entry = entries[i];
+                      return TrackTile(
+                        track: entry.track,
+                        localCoverPath: entry.coverPath,
+                        playerController: player,
+                        downloadController: downloads,
+                        onTap: () => player.playQueue(
+                          offlineTracks,
+                          startIndex: i,
+                        ),
+                      );
+                    },
+                    childCount: entries.length,
+                  ),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 140)),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildActiveTaskTile(DownloadTaskDto task) {
+    final pct = (task.progress * 100).round();
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppleMusicTheme.surfaceDark,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  task.track.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: CupertinoColors.white,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                if (task.status == DownloadStatus.failed)
+                  Text(
+                    task.error ?? 'Error al descargar',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: CupertinoColors.systemRed,
+                      fontSize: 12,
+                    ),
+                  )
+                else
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: SizedBox(
+                      height: 4,
+                      child: Stack(
+                        children: [
+                          Container(color: AppleMusicTheme.surfaceElevatedDark),
+                          FractionallySizedBox(
+                            widthFactor: task.progress.clamp(0.0, 1.0),
+                            child: Container(color: AppleMusicTheme.accent),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Text(
+            task.status == DownloadStatus.failed ? 'Error' : '$pct%',
+            style: const TextStyle(
+              color: AppleMusicTheme.labelSecondaryDark,
+              fontSize: 12.5,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
