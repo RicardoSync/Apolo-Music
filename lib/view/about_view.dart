@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../app/apple_music_theme.dart';
+import 'widgets/whatsapp_invite_dialog.dart';
 
 /// iOS / Apple Music-style "Información" screen for Apolo by Software Escobedo,
 /// crediting Ing. Richard García Escobedo and ytm-rs (grapedjuice) as the base
@@ -88,6 +89,67 @@ class _AboutViewState extends State<AboutView> {
           ),
 
           const SizedBox(height: 28),
+
+          // WhatsApp Community Channel Section
+          CupertinoListSection.insetGrouped(
+            backgroundColor: AppleMusicTheme.backgroundDark,
+            header: const Text(
+              'COMUNIDAD Y NOVEDADES',
+              style: TextStyle(
+                color: AppleMusicTheme.labelSecondaryDark,
+                fontSize: 12,
+                letterSpacing: 0.6,
+              ),
+            ),
+            footer: const Text(
+              'Mantente al día con nuevas versiones, funciones y noticias de Apolo Music en nuestro canal oficial de WhatsApp.',
+              style: TextStyle(
+                color: AppleMusicTheme.labelSecondaryDark,
+                fontSize: 12,
+              ),
+            ),
+            children: [
+              CupertinoListTile.notched(
+                backgroundColor: AppleMusicTheme.surfaceDark,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+                leadingSize: 40,
+                onTap: () => WhatsAppCommunity.openChannel(),
+                leading: Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: WhatsAppCommunity.whatsappGreen,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    CupertinoIcons.chat_bubble_2_fill,
+                    color: CupertinoColors.white,
+                    size: 21,
+                  ),
+                ),
+                title: const Text(
+                  'Canal Oficial de WhatsApp',
+                  style: TextStyle(
+                    color: CupertinoColors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                subtitle: const Text(
+                  'Únete a la comunidad para novedades y avisos',
+                  style: TextStyle(
+                    color: AppleMusicTheme.labelSecondaryDark,
+                    fontSize: 13,
+                  ),
+                ),
+                trailing: const Icon(
+                  CupertinoIcons.arrow_up_right_square,
+                  color: WhatsAppCommunity.whatsappGreen,
+                  size: 20,
+                ),
+              ),
+            ],
+          ),
 
           // Software Escobedo Developer Card (with official SVG logos)
           CupertinoListSection.insetGrouped(

@@ -270,6 +270,7 @@ class PlayerController extends ChangeNotifier {
       if (gen != _playGeneration) return;
 
       // 1. Offline downloaded file takes priority
+      await _downloadDao.init();
       final offline = _downloadDao.getEntry(track.id);
       if (offline != null) {
         _currentStream = ResolvedAudioDto(
@@ -326,7 +327,7 @@ class PlayerController extends ChangeNotifier {
       unawaited(_audioHandler.play());
     } catch (e) {
       if (gen == _playGeneration) {
-        _error = e.toString();
+        _error = _friendlyError(e);
       }
     } finally {
       if (gen == _playGeneration && _loadingTrack) {
@@ -334,6 +335,24 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
       }
     }
+  }
+
+  /// Retries loading and playing the current track (e.g. after network recovery).
+  Future<void> retryCurrent() => _loadAndPlayCurrent();
+
+  static String _friendlyError(Object e) {
+    final msg = e.toString();
+    if (e is SocketException ||
+        e is TimeoutException ||
+        msg.contains('SocketException') ||
+        msg.contains('Failed host lookup') ||
+        msg.contains('ClientException') ||
+        msg.contains('HandshakeException') ||
+        msg.contains('Connection refused') ||
+        msg.contains('Network is unreachable')) {
+      return 'Sin conexión a internet. Verifica tu red o reproduce canciones descargadas en Biblioteca.';
+    }
+    return 'No se pudo reproducir esta canción. Intenta de nuevo.';
   }
 
   void _publishMediaItem(TrackDto track) {

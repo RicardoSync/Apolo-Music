@@ -13,10 +13,11 @@ import 'library_view.dart';
 import 'now_playing_sheet.dart';
 import 'search_view.dart';
 import 'widgets/mini_player.dart';
+import 'widgets/whatsapp_invite_dialog.dart';
 
 /// Root Apple Music shell: CupertinoTabScaffold (Inicio, Biblioteca, Buscar)
 /// with floating frosted-glass MiniPlayer docked right above the tab bar.
-class RootShell extends StatelessWidget {
+class RootShell extends StatefulWidget {
   final YtmDao ytmDao;
   final HomeController homeController;
   final MusicSearchController searchController;
@@ -35,6 +36,21 @@ class RootShell extends StatelessWidget {
     required this.downloadController,
     required this.profileController,
   });
+
+  @override
+  State<RootShell> createState() => _RootShellState();
+}
+
+class _RootShellState extends State<RootShell> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        WhatsAppCommunity.maybeShowFirstLaunchInvite(context);
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -69,22 +85,22 @@ class RootShell extends StatelessWidget {
             return CupertinoTabView(
               builder: (context) => switch (index) {
                 0 => HomeView(
-                    controller: homeController,
-                    ytmDao: ytmDao,
-                    player: playerController,
-                    downloads: downloadController,
-                    profiles: profileController,
+                    controller: widget.homeController,
+                    ytmDao: widget.ytmDao,
+                    player: widget.playerController,
+                    downloads: widget.downloadController,
+                    profiles: widget.profileController,
                   ),
                 1 => LibraryView(
-                    downloads: downloadController,
-                    player: playerController,
-                    profiles: profileController,
+                    downloads: widget.downloadController,
+                    player: widget.playerController,
+                    profiles: widget.profileController,
                   ),
                 _ => SearchView(
-                    controller: searchController,
-                    ytmDao: ytmDao,
-                    player: playerController,
-                    downloads: downloadController,
+                    controller: widget.searchController,
+                    ytmDao: widget.ytmDao,
+                    player: widget.playerController,
+                    downloads: widget.downloadController,
                   ),
               },
             );
@@ -95,14 +111,14 @@ class RootShell extends StatelessWidget {
           right: 0,
           bottom: 50 + bottomInset,
           child: ListenableBuilder(
-            listenable: playerController,
+            listenable: widget.playerController,
             builder: (context, _) => MiniPlayer(
-              player: playerController,
+              player: widget.playerController,
               onOpenNowPlaying: () => NowPlayingSheet.show(
                 context,
-                player: playerController,
-                lyrics: lyricsController,
-                downloads: downloadController,
+                player: widget.playerController,
+                lyrics: widget.lyricsController,
+                downloads: widget.downloadController,
               ),
             ),
           ),

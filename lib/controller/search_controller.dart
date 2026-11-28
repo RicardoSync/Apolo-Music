@@ -70,7 +70,15 @@ class MusicSearchController extends ChangeNotifier {
     try {
       _results = await _ytmDao.searchAll(q);
     } catch (e) {
-      _error = e.toString();
+      final msg = e.toString();
+      if (msg.contains('SocketException') ||
+          msg.contains('Failed host lookup') ||
+          msg.contains('ClientException') ||
+          msg.contains('TimeoutException')) {
+        _error = 'Sin conexión a internet. Revisa tu red para buscar música.';
+      } else {
+        _error = 'No se pudo completar la búsqueda. Intenta de nuevo.';
+      }
     } finally {
       _searching = false;
       notifyListeners();

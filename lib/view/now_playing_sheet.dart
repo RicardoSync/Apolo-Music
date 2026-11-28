@@ -381,13 +381,46 @@ class _NowPlayingSheetState extends State<NowPlayingSheet>
             ],
           ),
           if (widget.player.error != null)
-            Text(
-              widget.player.error!,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: CupertinoColors.systemRed,
-                fontSize: 12,
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0x33FF3B30),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0x55FF453A), width: 0.7),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    CupertinoIcons.wifi_slash,
+                    color: Color(0xFFFF6961),
+                    size: 16,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      widget.player.error!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: CupertinoColors.white,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                  CupertinoButton(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    minimumSize: Size.zero,
+                    onPressed: widget.player.retryCurrent,
+                    child: const Text(
+                      'Reintentar',
+                      style: TextStyle(
+                        color: Color(0xFFFF8A80),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
         ],

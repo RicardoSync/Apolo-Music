@@ -28,7 +28,15 @@ class HomeController extends ChangeNotifier {
     try {
       _page = await _ytmDao.fetchHome(params: chipParams);
     } catch (e) {
-      _error = e.toString();
+      final msg = e.toString();
+      if (msg.contains('SocketException') ||
+          msg.contains('Failed host lookup') ||
+          msg.contains('ClientException') ||
+          msg.contains('TimeoutException')) {
+        _error = 'Sin conexión a internet. Revisa tu red o escucha tu música descargada en Biblioteca.';
+      } else {
+        _error = 'No se pudo cargar el inicio. Toca Reintentar.';
+      }
     } finally {
       _loading = false;
       notifyListeners();
