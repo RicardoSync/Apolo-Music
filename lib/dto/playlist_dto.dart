@@ -25,6 +25,12 @@ class LocalPlaylistDto {
     this.thumbs = const [],
   });
 
+  /// Fixed id of the per-profile "Favoritos" playlist: it always exists,
+  /// is pinned first in the Library and can't be renamed or deleted.
+  static const String favoritesId = 'pl_favorites';
+
+  bool get isFavorites => id == favoritesId;
+
   /// `sourceId` prefix of playlists imported from Spotify.
   static const String spotifySourcePrefix = 'spotify:playlist:';
 

@@ -20,6 +20,10 @@ class AudioProxyDao {
   int _nextId = 0;
   final Map<String, ResolvedAudioDto> _entries = {};
 
+  /// URL each entry is read from, renewed when googlevideo answers 403 and
+  /// shared by ExoPlayer's range requests for that entry.
+  final Map<String, RenewingStream> _sources = {};
+
   AudioProxyDao(this._streamDao);
 
   Future<void> _ensureStarted() async {
@@ -33,6 +37,7 @@ class AudioProxyDao {
     await _ensureStarted();
     // Keep only the last few registered streams to avoid unbounded memory growth.
     if (_entries.length > 8) {
+      _sources.remove(_entries.keys.first);
       _entries.remove(_entries.keys.first);
     }
     final id = (++_nextId).toString();
@@ -123,22 +128,16 @@ class AudioProxyDao {
 
       // Stream chunks from googlevideo using `&range=a-b`
       var cursor = start;
-      var activeUrl = stream.urlOrPath;
+      final source = _sources[id] ??= RenewingStream(stream);
       while (total == 0 || cursor <= end) {
         final chunkEnd =
             total > 0 ? math.min(cursor + _chunkSize - 1, end) : cursor + _chunkSize - 1;
-        final res = await _streamDao.fetchRangeChunk(
-          activeUrl,
-          cursor,
-          chunkEnd,
-          headers: stream.headers,
-        );
-        activeUrl = res.usedUrl;
-        if (res.bytes.isEmpty) break;
-        req.response.add(res.bytes);
+        final bytes = await _streamDao.fetchRenewing(source, cursor, chunkEnd);
+        if (bytes.isEmpty) break;
+        req.response.add(bytes);
         await req.response.flush();
-        cursor += res.bytes.length;
-        if (res.bytes.length < (chunkEnd - (cursor - res.bytes.length) + 1)) {
+        cursor += bytes.length;
+        if (bytes.length < (chunkEnd - (cursor - bytes.length) + 1)) {
           break;
         }
       }
@@ -154,6 +153,7 @@ class AudioProxyDao {
     await _server?.close(force: true);
     _server = null;
     _entries.clear();
+    _sources.clear();
   }
 }
 

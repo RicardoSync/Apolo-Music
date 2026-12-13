@@ -12,20 +12,22 @@ import '../controller/play_history_controller.dart';
 import '../controller/player_controller.dart';
 import '../controller/playlist_controller.dart';
 import '../controller/profile_controller.dart';
+import '../dao/taste_dao.dart';
 import '../dao/ytm_dao.dart';
 import '../dto/download_dto.dart';
 import '../dto/playlist_dto.dart';
 import '../dto/track_dto.dart';
-import 'about_view.dart';
 import 'artist_view.dart';
 import 'collection_view.dart';
 import 'local_playlist_view.dart';
 import 'offline_album_view.dart';
 import 'profile_view.dart';
-import 'settings_view.dart';
 import 'daily_mix_view.dart';
 import 'widgets/artwork_image.dart';
+import 'widgets/home_quick_access.dart';
 import 'widgets/home_widgets.dart';
+import 'widgets/library_item_actions.dart';
+import 'widgets/playlist_artwork.dart';
 import 'widgets/profile_switcher_sheet.dart';
 import 'widgets/track_context_menu.dart';
 
@@ -219,6 +221,7 @@ class _HomeViewState extends State<HomeView>
           widget.profiles,
           widget.history,
           _mixes,
+          TasteDao.active,
           if (playlistCtrl != null) playlistCtrl,
         ]),
         builder: (context, _) {
@@ -254,6 +257,10 @@ class _HomeViewState extends State<HomeView>
               .topTracks(limit: 6)
               .where((e) => e.plays >= 2)
               .toList();
+          final quick = chipActive
+              ? const <QuickAccessItem>[]
+              : _quickItems(context, playlistCtrl, playlists, downloads);
+          final myArtists = TasteDao.active.value?.artists ?? const [];
 
           return Stack(
             children: [
@@ -291,6 +298,13 @@ class _HomeViewState extends State<HomeView>
                     ),
                   ),
                   SliverToBoxAdapter(child: _greetingBlock(name)),
+                  if (quick.isNotEmpty)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 18),
+                        child: HomeQuickAccess(items: quick),
+                      ),
+                    ),
                   if (stage.isNotEmpty)
                     SliverToBoxAdapter(
                       child: HomeStage(
@@ -334,6 +348,30 @@ class _HomeViewState extends State<HomeView>
                           player: widget.player,
                           downloads: widget.downloads,
                           spin: _spin,
+                        ),
+                      ),
+                    ],
+                    if (!chipActive && myArtists.length >= 3) ...[
+                      const SliverToBoxAdapter(
+                        child: HomeSectionHeader(
+                          strapline: 'Tus favoritos',
+                          title: 'Tus artistas',
+                        ),
+                      ),
+                      SliverToBoxAdapter(
+                        child: HomeArtistsShelf(
+                          artists: myArtists,
+                          onTap: (a) => Navigator.of(context).push(
+                            CupertinoPageRoute<void>(
+                              builder: (_) => ArtistView(
+                                browseId: a.id,
+                                initialName: a.name,
+                                ytmDao: widget.ytmDao,
+                                player: widget.player,
+                                downloads: widget.downloads,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -523,7 +561,7 @@ class _HomeViewState extends State<HomeView>
 
   Widget _greetingBlock(String name) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 2, 20, 24),
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -536,11 +574,11 @@ class _HomeViewState extends State<HomeView>
               letterSpacing: 1.6,
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
           Text(
             _greeting(),
             style: homeSerif(
-              32,
+              26,
               weight: FontWeight.w400,
               color: AppleMusicTheme.labelSecondaryDark,
             ),
@@ -550,7 +588,7 @@ class _HomeViewState extends State<HomeView>
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: homeSerif(
-              42,
+              36,
               weight: FontWeight.w600,
               style: FontStyle.italic,
               height: 1.15,
@@ -561,6 +599,8 @@ class _HomeViewState extends State<HomeView>
     );
   }
 
+  /// Settings and "Información" moved to the Ajustes tab: only the
+  /// profile stays up here.
   List<Widget> _topActions(BuildContext context) => [
     ProfileAvatarButton(
       profiles: widget.profiles,
@@ -573,43 +613,123 @@ class _HomeViewState extends State<HomeView>
         ytmDao: widget.ytmDao,
       ),
     ),
-    const SizedBox(width: 12),
-    CupertinoButton(
-      padding: EdgeInsets.zero,
-      minimumSize: const Size(32, 32),
-      onPressed: () => SettingsView.open(
-        context,
-        profiles: widget.profiles,
-        downloads: widget.downloads,
-        equalizer: widget.player.equalizer,
-        player: widget.player,
-        ytmDao: widget.ytmDao,
-        history: widget.history,
-      ),
-      child: const Icon(
-        CupertinoIcons.gear_alt,
-        color: AppleMusicTheme.labelPrimaryDark,
-        size: 22,
-      ),
-    ),
     const SizedBox(width: 6),
-    CupertinoButton(
-      padding: EdgeInsets.zero,
-      minimumSize: const Size(32, 32),
-      onPressed: () => AboutView.open(
-        context,
-        player: widget.player,
-        history: widget.history,
-        downloads: widget.downloads,
-        userName: widget.profiles.activeProfile.name,
-      ),
-      child: const Icon(
-        CupertinoIcons.info_circle,
-        color: AppleMusicTheme.labelPrimaryDark,
-        size: 22,
-      ),
-    ),
   ];
+
+  /// Quick-access tiles: Favoritos first, then the playlists and downloaded
+  /// albums changed most recently (even count, at most 8).
+  List<QuickAccessItem> _quickItems(
+    BuildContext context,
+    PlaylistController? playlistCtrl,
+    List<LocalPlaylistDto> playlists,
+    List<DownloadEntryDto> downloads,
+  ) {
+    final dated = <({DateTime date, QuickAccessItem item})>[];
+    LocalPlaylistDto? fav;
+
+    void openPlaylist(LocalPlaylistDto pl) => Navigator.of(context).push(
+      CupertinoPageRoute<void>(
+        builder: (_) => LocalPlaylistView(
+          playlistId: pl.id,
+          playlists: playlistCtrl!,
+          player: widget.player,
+          downloads: widget.downloads,
+          ytmDao: widget.ytmDao,
+        ),
+      ),
+    );
+
+    QuickAccessItem playlistItem(LocalPlaylistDto pl) => QuickAccessItem(
+      title: pl.name,
+      artwork: (size) =>
+          PlaylistArtwork(playlist: pl, size: size, borderRadius: 0),
+      onTap: () => openPlaylist(pl),
+      onPlay: pl.tracks.isEmpty
+          ? null
+          : () => widget.player.playQueue(pl.tracks),
+      onLongPress: () => showPlaylistActions(
+        context,
+        playlist: pl,
+        playlists: playlistCtrl!,
+        downloads: widget.downloads,
+        player: widget.player,
+      ),
+    );
+
+    if (playlistCtrl != null) {
+      for (final pl in playlists) {
+        if (pl.isFavorites) {
+          fav = pl;
+        } else if (pl.tracks.isNotEmpty) {
+          dated.add((date: pl.updatedAt, item: playlistItem(pl)));
+        }
+      }
+    }
+
+    // Downloaded albums: 2+ songs of the same album outside downloaded
+    // playlists (same rule as the Library).
+    final inDownloadedPlaylists = <String>{
+      for (final pl in playlists)
+        if (pl.isDownloadedCollection) ...pl.tracks.map((t) => t.id),
+    };
+    final albums = <String, List<DownloadEntryDto>>{};
+    for (final d in downloads) {
+      if (inDownloadedPlaylists.contains(d.videoId)) continue;
+      final alb = d.track.album?.name.trim() ?? '';
+      if (alb.isNotEmpty) albums.putIfAbsent(alb, () => []).add(d);
+    }
+    for (final a in albums.entries) {
+      if (a.value.length < 2) continue;
+      final entries = a.value;
+      final first = entries.first;
+      final date = entries
+          .map((e) => e.downloadedAt)
+          .reduce((x, y) => x.isAfter(y) ? x : y);
+      dated.add((
+        date: date,
+        item: QuickAccessItem(
+          title: a.key,
+          artwork: (size) => ArtworkImage(
+            thumbs: first.track.thumbs,
+            localCoverPath: first.coverPath,
+            size: size,
+            borderRadius: 0,
+          ),
+          onTap: () => Navigator.of(context).push(
+            CupertinoPageRoute<void>(
+              builder: (_) => OfflineAlbumView(
+                albumTitle: a.key,
+                entries: entries,
+                player: widget.player,
+                downloads: widget.downloads,
+              ),
+            ),
+          ),
+          onPlay: () => widget.player.playQueue(
+            OfflineAlbumView.sortEntries(entries).map((e) => e.track).toList(),
+          ),
+          onLongPress: () => showAlbumActions(
+            context,
+            name: a.key,
+            entries: entries,
+            downloads: widget.downloads,
+            player: widget.player,
+            playlists: playlistCtrl,
+          ),
+        ),
+      ));
+    }
+    dated.sort((a, b) => b.date.compareTo(a.date));
+
+    final items = <QuickAccessItem>[
+      if (fav != null && (fav.tracks.isNotEmpty || dated.isNotEmpty))
+        playlistItem(fav),
+      ...dated.map((e) => e.item),
+    ];
+    if (items.length < 2) return const [];
+    final count = (items.length.clamp(0, 8) ~/ 2) * 2;
+    return items.take(count).toList();
+  }
 
   Widget _errorBlock() {
     return Padding(

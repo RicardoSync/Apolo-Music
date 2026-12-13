@@ -596,6 +596,24 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
+  /// The official video of [track] for "Ver video" (same lookup and cache as
+  /// the Canvas); the song's own id when there's none.
+  Future<String> videoIdFor(TrackDto track) async {
+    if (track.musicVideo || track.video) return track.id;
+    try {
+      final String? videoId;
+      if (_canvasIds.containsKey(track.id)) {
+        videoId = _canvasIds[track.id];
+      } else {
+        videoId = await _ytmDao.fetchVideoCounterpart(track);
+        _canvasIds[track.id] = videoId;
+      }
+      return videoId ?? track.id;
+    } catch (_) {
+      return track.id;
+    }
+  }
+
   void toggleAutoplayRadio() {
     _autoplayRadio = !_autoplayRadio;
     _saveSettings(_settings.copyWith(autoplayRadio: _autoplayRadio));

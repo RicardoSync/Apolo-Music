@@ -7,6 +7,7 @@ import '../controller/play_history_controller.dart';
 import '../controller/player_controller.dart';
 import '../controller/playlist_controller.dart';
 import '../controller/profile_controller.dart';
+import '../controller/video_controller.dart';
 import '../dao/link_song_dao.dart';
 import '../dao/spotify_matcher.dart';
 import '../dao/ytm_dao.dart';
@@ -20,11 +21,14 @@ import 'local_music_view.dart';
 import 'local_playlist_view.dart';
 import 'offline_album_view.dart';
 import 'profile_view.dart';
-import 'settings_view.dart';
 import 'spotify_import_view.dart';
+import 'video_player_view.dart';
+import 'saved_videos_view.dart';
 import 'youtube_import_view.dart';
 import 'widgets/artwork_image.dart';
 import 'widgets/download_indicator.dart';
+import 'widgets/library_item_actions.dart';
+import 'widgets/playlist_artwork.dart';
 import 'widgets/profile_switcher_sheet.dart';
 import 'widgets/track_context_menu.dart';
 import 'widgets/track_tile.dart';
@@ -40,6 +44,14 @@ class _LibraryData {
   final List<MapEntry<String, List<DownloadEntryDto>>> albums;
 
   _LibraryData._(this.playlists, this.entries, this.albums);
+
+  /// "Favoritos" (always there once playlists load).
+  LocalPlaylistDto? get favorites {
+    for (final pl in playlists) {
+      if (pl.isFavorites) return pl;
+    }
+    return null;
+  }
 
   factory _LibraryData.of(DownloadController downloads, PlaylistController? playlistCtrl) {
     final playlists = playlistCtrl?.playlists ?? const <LocalPlaylistDto>[];
@@ -62,7 +74,8 @@ class _LibraryData {
   /// Newest playlists and albums together, most recent first.
   List<_RecentItem> recent({int max = 12}) {
     final items = <_RecentItem>[
-      for (final pl in playlists) _RecentItem.playlist(pl),
+      for (final pl in playlists)
+        if (!pl.isFavorites) _RecentItem.playlist(pl),
       for (final a in albums) _RecentItem.album(a.key, a.value),
     ]..sort((a, b) => b.date.compareTo(a.date));
     return items.take(max).toList();
@@ -120,6 +133,7 @@ class _LibraryViewState extends State<LibraryView> {
     final player = widget.player;
     final profiles = widget.profiles;
     final playlistCtrl = PlaylistScope.maybeOf(context);
+    final videos = VideoScope.maybeOf(context);
 
     return CupertinoPageScaffold(
       child: ListenableBuilder(
@@ -153,18 +167,6 @@ class _LibraryViewState extends State<LibraryView> {
                           downloads: downloads,
                         ),
                       ),
-                    _NavIconButton(
-                      icon: CupertinoIcons.gear_alt,
-                      onPressed: () => SettingsView.open(
-                        context,
-                        profiles: profiles,
-                        downloads: downloads,
-                        equalizer: player.equalizer,
-                        player: player,
-                        ytmDao: widget.ytmDao,
-                        history: widget.history,
-                      ),
-                    ),
                     const SizedBox(width: 6),
                     ProfileAvatarButton(
                       profiles: profiles,
@@ -180,6 +182,23 @@ class _LibraryViewState extends State<LibraryView> {
                   ],
                 ),
               ),
+              if (data.favorites != null && playlistCtrl != null)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                    child: _FavoritesBanner(
+                      playlist: data.favorites!,
+                      player: player,
+                      onTap: () => _push(context, LocalPlaylistView(
+                            playlistId: data.favorites!.id,
+                            playlists: playlistCtrl,
+                            player: player,
+                            downloads: downloads,
+                            ytmDao: widget.ytmDao,
+                          )),
+                    ),
+                  ),
+                ),
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 0, 0),
@@ -217,6 +236,17 @@ class _LibraryViewState extends State<LibraryView> {
                               downloads: downloads,
                             )),
                       ),
+                      if (videos != null && videosSupported)
+                        _CategoryRow(
+                          icon: CupertinoIcons.play_rectangle,
+                          title: 'Videos',
+                          count: videos.saved.length,
+                          onTap: () => _push(context, SavedVideosView(
+                                videos: videos,
+                                player: player,
+                                downloads: downloads,
+                              )),
+                        ),
                       _CategoryRow(
                         icon: CupertinoIcons.folder,
                         title: 'Música local',
@@ -288,6 +318,13 @@ class _LibraryViewState extends State<LibraryView> {
                                   downloads: downloads,
                                   ytmDao: widget.ytmDao,
                                 )),
+                            onLongPress: () => showPlaylistActions(
+                              context,
+                              playlist: pl,
+                              playlists: playlistCtrl!,
+                              downloads: downloads,
+                              player: player,
+                            ),
                           );
                         }
                         return _AlbumCard(
@@ -299,6 +336,14 @@ class _LibraryViewState extends State<LibraryView> {
                                 player: player,
                                 downloads: downloads,
                               )),
+                          onLongPress: () => showAlbumActions(
+                            context,
+                            name: item.albumName!,
+                            entries: item.albumEntries,
+                            downloads: downloads,
+                            player: player,
+                            playlists: playlistCtrl,
+                          ),
                         );
                       },
                       childCount: recent.length,
@@ -631,8 +676,12 @@ class _PlaylistsPage extends StatelessWidget {
       child: ListenableBuilder(
         listenable: Listenable.merge([playlists, downloads]),
         builder: (context, _) {
+          // Favoritos pinned first, then the most recently changed.
           final list = [...playlists.playlists]
-            ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+            ..sort((a, b) {
+              if (a.isFavorites != b.isFavorites) return a.isFavorites ? -1 : 1;
+              return b.updatedAt.compareTo(a.updatedAt);
+            });
           return CustomScrollView(
             slivers: [
               CupertinoSliverNavigationBar(
@@ -672,6 +721,13 @@ class _PlaylistsPage extends StatelessWidget {
                           downloads: downloads,
                           ytmDao: ytmDao,
                         )),
+                    onLongPress: () => showPlaylistActions(
+                      context,
+                      playlist: list[i],
+                      playlists: playlists,
+                      downloads: downloads,
+                      player: player,
+                    ),
                   ),
                 ),
               const SliverToBoxAdapter(child: SizedBox(height: 150)),
@@ -821,6 +877,14 @@ class _AlbumsPageState extends State<_AlbumsPage> {
                           player: player,
                           downloads: downloads,
                         )),
+                    onLongPress: () => showAlbumActions(
+                      context,
+                      name: shownAlbums[i].key,
+                      entries: shownAlbums[i].value,
+                      downloads: downloads,
+                      player: player,
+                      playlists: widget.playlists,
+                    ),
                   ),
                 ),
               ],
@@ -1091,8 +1155,9 @@ class _CategoryRow extends StatelessWidget {
   }
 }
 
-/// Square artwork with a title and subtitle under it.
-class _Card extends StatelessWidget {
+/// Square artwork with a title and subtitle under it. Shrinks a little while
+/// pressed so the long press (actions sheet) feels physical.
+class _Card extends StatefulWidget {
   final Widget Function(double size) artwork;
   final String title;
   final String subtitle;
@@ -1110,12 +1175,39 @@ class _Card extends StatelessWidget {
   });
 
   @override
+  State<_Card> createState() => _CardState();
+}
+
+class _CardState extends State<_Card> {
+  bool _pressed = false;
+
+  void _setPressed(bool v) {
+    if (_pressed != v) setState(() => _pressed = v);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final artwork = widget.artwork;
+    final title = widget.title;
+    final subtitle = widget.subtitle;
+    final highlighted = widget.highlighted;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      onLongPress: onLongPress,
-      child: Column(
+      onTap: widget.onTap,
+      onLongPress: widget.onLongPress == null
+          ? null
+          : () {
+              _setPressed(false);
+              widget.onLongPress!();
+            },
+      onTapDown: (_) => _setPressed(true),
+      onTapUp: (_) => _setPressed(false),
+      onTapCancel: () => _setPressed(false),
+      child: AnimatedScale(
+        scale: _pressed ? 0.96 : 1,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(child: LayoutBuilder(builder: (_, c) => artwork(c.maxWidth))),
@@ -1138,6 +1230,7 @@ class _Card extends StatelessWidget {
           ),
         ],
       ),
+      ),
     );
   }
 }
@@ -1146,15 +1239,22 @@ class _PlaylistCard extends StatelessWidget {
   final LocalPlaylistDto playlist;
   final DownloadController downloads;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
-  const _PlaylistCard({required this.playlist, required this.downloads, required this.onTap});
+  const _PlaylistCard({
+    required this.playlist,
+    required this.downloads,
+    required this.onTap,
+    this.onLongPress,
+  });
 
   @override
   Widget build(BuildContext context) {
     final pl = playlist;
-    final thumbs = pl.coverThumbs;
     final String subtitle;
-    if (pl.isSpotifyImport) {
+    if (pl.isFavorites) {
+      subtitle = pl.tracks.length == 1 ? '1 canción' : '${pl.tracks.length} canciones';
+    } else if (pl.isSpotifyImport) {
       subtitle = 'De Spotify · ${pl.tracks.length}';
     } else if (pl.isAppleMusicImport) {
       subtitle = 'De Apple Music · ${pl.tracks.length}';
@@ -1170,18 +1270,8 @@ class _PlaylistCard extends StatelessWidget {
       title: pl.name,
       subtitle: subtitle,
       onTap: onTap,
-      artwork: (size) => thumbs.isNotEmpty
-          ? ArtworkImage(thumbs: thumbs, size: size, borderRadius: 10, cdnPx: 400)
-          : Container(
-              width: size,
-              height: size,
-              decoration: BoxDecoration(
-                color: AppleMusicTheme.surface(context),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(CupertinoIcons.music_note_list,
-                  color: AppleMusicTheme.accent, size: size * 0.3),
-            ),
+      onLongPress: onLongPress,
+      artwork: (size) => PlaylistArtwork(playlist: pl, size: size),
     );
   }
 }
@@ -1190,8 +1280,14 @@ class _AlbumCard extends StatelessWidget {
   final String name;
   final List<DownloadEntryDto> entries;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
-  const _AlbumCard({required this.name, required this.entries, required this.onTap});
+  const _AlbumCard({
+    required this.name,
+    required this.entries,
+    required this.onTap,
+    this.onLongPress,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1201,11 +1297,105 @@ class _AlbumCard extends StatelessWidget {
       title: name,
       subtitle: artist.isNotEmpty ? artist : '${entries.length} canciones',
       onTap: onTap,
+      onLongPress: onLongPress,
       artwork: (size) => ArtworkImage(
         thumbs: first.track.thumbs,
         localCoverPath: first.coverPath,
         size: size,
         borderRadius: 10,
+      ),
+    );
+  }
+}
+
+/// Pinned "Favoritos" row at the top of the Library (like Spotify's
+/// "Tus me gusta"): gradient cover, count and a play button.
+class _FavoritesBanner extends StatelessWidget {
+  final LocalPlaylistDto playlist;
+  final PlayerController player;
+  final VoidCallback onTap;
+
+  const _FavoritesBanner({
+    required this.playlist,
+    required this.player,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final count = playlist.tracks.length;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          gradient: LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: [
+              FavoritesCover.gradient.first.withValues(alpha: 0.55),
+              AppleMusicTheme.surface(context),
+            ],
+          ),
+        ),
+        child: Row(
+          children: [
+            const FavoritesCover(size: 58, borderRadius: 9),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Favoritos',
+                    style: TextStyle(
+                      color: AppleMusicTheme.labelPrimary(context),
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    count == 0
+                        ? 'Toca ★ en una canción para guardarla aquí'
+                        : '$count ${count == 1 ? 'canción' : 'canciones'} · se guardan sin conexión',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: AppleMusicTheme.labelSecondary(context),
+                      fontSize: 13,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (count > 0)
+              CupertinoButton(
+                padding: EdgeInsets.zero,
+                minimumSize: const Size(44, 44),
+                onPressed: () => player.playQueue(playlist.tracks),
+                child: Container(
+                  width: 40,
+                  height: 40,
+                  decoration: const BoxDecoration(
+                    color: AppleMusicTheme.accent,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    CupertinoIcons.play_fill,
+                    color: CupertinoColors.white,
+                    size: 18,
+                  ),
+                ),
+              )
+            else
+              Icon(CupertinoIcons.chevron_right,
+                  size: 15, color: AppleMusicTheme.labelTertiary(context)),
+            const SizedBox(width: 4),
+          ],
+        ),
       ),
     );
   }

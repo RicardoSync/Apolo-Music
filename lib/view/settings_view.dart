@@ -15,8 +15,11 @@ import '../dao/update_dao.dart';
 import '../dao/ytm_dao.dart';
 import '../dto/profile_dto.dart';
 import 'about_view.dart';
+import 'feedback_view.dart';
 import 'profile_view.dart';
 import 'widgets/equalizer_sheet.dart';
+import 'widgets/profile_switcher_sheet.dart';
+import 'widgets/whatsapp_invite_dialog.dart';
 
 /// Apple Music-style Settings screen allowing the user to update their profile
 /// name & avatar, import songs saved from previous app versions, and manage
@@ -290,281 +293,303 @@ class _SettingsViewState extends State<SettingsView> {
   @override
   Widget build(BuildContext context) {
     final bg = AppleMusicTheme.bg(context);
-    final surface = AppleMusicTheme.surface(context);
-    final primary = AppleMusicTheme.labelPrimary(context);
     final secondary = AppleMusicTheme.labelSecondary(context);
 
     return CupertinoPageScaffold(
       backgroundColor: bg,
-      navigationBar: const CupertinoNavigationBar(
-        middle: Text('Ajustes'),
-      ),
       child: ListenableBuilder(
-        listenable: widget.profiles,
+        listenable: Listenable.merge([widget.profiles, widget.downloads]),
         builder: (context, _) {
           final active = widget.profiles.activeProfile;
           final existingAvatar = active.avatarPath != null &&
                   File(active.avatarPath!).existsSync()
               ? File(active.avatarPath!)
               : null;
+          final d = widget.downloads;
+          final note = [?_storageMsg, ?_importMsg, if (!d.recovering) ?_recoverMsg];
 
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 108, 16, 120),
-            children: [
-              _profileRow(context, active, existingAvatar),
-              const SizedBox(height: 24),
-              Text(
-                'CANCIONES Y RESPALDO',
-                style: TextStyle(
-                  color: secondary,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.4,
+          return CustomScrollView(
+            slivers: [
+              CupertinoSliverNavigationBar(
+                largeTitle: const Text('Ajustes'),
+                border: null,
+                backgroundColor: bg.withValues(alpha: 0.85),
+              ),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+                  child: _profileRow(context, active, existingAvatar),
                 ),
               ),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: surface,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (Platform.isAndroid) ...[
-                      ListenableBuilder(
-                        listenable: widget.downloads,
-                        builder: (context, _) {
-                          final d = widget.downloads;
-                          return CupertinoButton(
-                            padding: const EdgeInsets.symmetric(
-                                vertical: 12, horizontal: 14),
-                            color: const Color(0x22FFFFFF),
-                            borderRadius: BorderRadius.circular(11),
-                            onPressed: d.moving ? null : _chooseStorage,
-                            child: d.moving
-                                ? Text(
-                                    d.moveTotal > 0
-                                        ? 'Moviendo ${d.moveDone} de ${d.moveTotal} archivos...'
-                                        : 'Preparando...',
-                                    style: TextStyle(color: secondary, fontSize: 15),
-                                  )
-                                : Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          'Guardar descargas en',
-                                          style: TextStyle(
-                                            color: primary,
-                                            fontSize: 15,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ),
-                                      Text(
-                                        _storageLabel,
-                                        style: TextStyle(color: secondary, fontSize: 15),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Icon(CupertinoIcons.chevron_right,
-                                          size: 15, color: secondary),
-                                    ],
-                                  ),
-                          );
-                        },
+              SliverList.list(
+                children: [
+                  _section(
+                    context,
+                    header: 'Cuenta',
+                    children: [
+                      _tile(
+                        context,
+                        icon: CupertinoIcons.person_2_fill,
+                        color: const Color(0xFF5E5CE6),
+                        title: 'Cambiar de perfil',
+                        info: '${widget.profiles.profiles.length}',
+                        onTap: () => ProfileSwitcherSheet.show(
+                          context,
+                          profiles: widget.profiles,
+                        ),
                       ),
-                      if (_storageMsg != null) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          _storageMsg!,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: secondary, fontSize: 13),
+                    ],
+                  ),
+                  if (widget.player != null) ...[
+                    _sectionHeader(context, 'Reproducción'),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: _PlaybackSettingsCard(
+                        player: widget.player!,
+                        surface: AppleMusicTheme.surface(context),
+                      ),
+                    ),
+                  ],
+                  if (widget.equalizer != null)
+                    _section(
+                      context,
+                      header: 'Sonido',
+                      children: [
+                        ListenableBuilder(
+                          listenable: widget.equalizer!,
+                          builder: (context, _) => _tile(
+                            context,
+                            icon: CupertinoIcons.slider_horizontal_3,
+                            color: const Color(0xFFFF9F0A),
+                            title: 'Ecualizador',
+                            info: widget.equalizer!.enabled
+                                ? widget.equalizer!.presetName
+                                : 'Desactivado',
+                            onTap: () =>
+                                EqualizerSheet.show(context, widget.equalizer!),
+                          ),
                         ),
                       ],
-                      const SizedBox(height: 10),
-                    ],
-                    CupertinoButton(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      color: const Color(0x22FFFFFF),
-                      borderRadius: BorderRadius.circular(11),
-                      onPressed: _importing ? null : _importSongs,
-                      child: _importing
-                          ? const CupertinoActivityIndicator()
-                          : Text(
-                              'Importar canciones de otra versión',
-                              style: TextStyle(
-                                color: primary,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
                     ),
-                    if (_importMsg != null) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        _importMsg!,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: secondary, fontSize: 13),
+                  _section(
+                    context,
+                    header: 'Descargas',
+                    footer: note.isEmpty ? null : note.join('\n'),
+                    children: [
+                      if (Platform.isAndroid)
+                        _tile(
+                          context,
+                          icon: CupertinoIcons.device_phone_portrait,
+                          color: const Color(0xFF30B0C7),
+                          title: 'Guardar descargas en',
+                          info: d.moving
+                              ? (d.moveTotal > 0
+                                  ? 'Moviendo ${d.moveDone}/${d.moveTotal}'
+                                  : 'Preparando…')
+                              : _storageLabel,
+                          onTap: d.moving ? null : _chooseStorage,
+                        ),
+                      _tile(
+                        context,
+                        icon: CupertinoIcons.arrow_counterclockwise,
+                        color: const Color(0xFF34C759),
+                        title: 'Recuperar canciones perdidas',
+                        info: d.recovering
+                            ? (d.recoverTotal > 0
+                                ? '${d.recoverDone} de ${d.recoverTotal}'
+                                : 'Buscando…')
+                            : null,
+                        busy: d.recovering,
+                        onTap: d.recovering ? null : _recoverSongs,
+                      ),
+                      _tile(
+                        context,
+                        icon: CupertinoIcons.tray_arrow_down_fill,
+                        color: const Color(0xFF0A84FF),
+                        title: 'Importar de otra versión',
+                        busy: _importing,
+                        onTap: _importing ? null : _importSongs,
                       ),
                     ],
-                    const SizedBox(height: 10),
-                    ListenableBuilder(
-                      listenable: widget.downloads,
-                      builder: (context, _) {
-                        final d = widget.downloads;
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            CupertinoButton(
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              color: const Color(0x22FFFFFF),
-                              borderRadius: BorderRadius.circular(11),
-                              onPressed: d.recovering ? null : _recoverSongs,
-                              child: d.recovering
-                                  ? Text(
-                                      d.recoverTotal > 0
-                                          ? 'Recuperando ${d.recoverDone} de ${d.recoverTotal}...'
-                                          : 'Buscando canciones perdidas...',
-                                      style: TextStyle(color: secondary, fontSize: 15),
-                                    )
-                                  : Text(
-                                      'Recuperar canciones perdidas',
-                                      style: TextStyle(
-                                        color: primary,
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                            ),
-                            if (_recoverMsg != null && !d.recovering) ...[
-                              const SizedBox(height: 8),
-                              Text(
-                                _recoverMsg!,
-                                textAlign: TextAlign.center,
-                                style: TextStyle(color: secondary, fontSize: 13),
-                              ),
-                            ],
-                          ],
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 10),
-                    CupertinoButton(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      color: const Color(0x18FFFFFF),
-                      borderRadius: BorderRadius.circular(11),
-                      onPressed: _backingUp ? null : _backupNow,
-                      child: _backingUp
-                          ? const CupertinoActivityIndicator()
-                          : const Text(
-                              'Respaldar base de datos ahora',
-                              style: TextStyle(
-                                color: AppleMusicTheme.accent,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                    ),
-                    if (_backupInfo != null) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        'Ruta de música:\n${_backupInfo!.musicBasePath}\n\nRespaldo BD:\n${_backupInfo!.backupPath}',
-                        style: TextStyle(
-                          color: secondary,
-                          fontSize: 12,
-                          height: 1.35,
+                  ),
+                  _section(
+                    context,
+                    header: 'Respaldo',
+                    footer: _backupInfo == null
+                        ? null
+                        : 'Música: ${_backupInfo!.musicBasePath}\n'
+                            'Respaldo: ${_backupInfo!.backupPath}',
+                    children: [
+                      _tile(
+                        context,
+                        icon: CupertinoIcons.lock_shield_fill,
+                        color: const Color(0xFF8E8E93),
+                        title: 'Respaldar base de datos ahora',
+                        busy: _backingUp,
+                        onTap: _backingUp ? null : _backupNow,
+                      ),
+                    ],
+                  ),
+                  _section(
+                    context,
+                    header: 'Apolo',
+                    children: [
+                      _tile(
+                        context,
+                        icon: CupertinoIcons.info_circle_fill,
+                        color: AppleMusicTheme.accent,
+                        title: 'Información y actualizaciones',
+                        onTap: () => AboutView.open(
+                          context,
+                          player: widget.player,
+                          history: widget.history,
+                          downloads: widget.downloads,
+                          userName: widget.profiles.activeProfile.name,
                         ),
                       ),
+                      _tile(
+                        context,
+                        icon: CupertinoIcons.chat_bubble_2_fill,
+                        color: const Color(0xFFBF5AF2),
+                        title: 'Enviar comentarios',
+                        onTap: () => FeedbackView.open(context),
+                      ),
+                      _tile(
+                        context,
+                        icon: CupertinoIcons.person_3_fill,
+                        color: WhatsAppCommunity.whatsappGreen,
+                        title: 'Comunidad en WhatsApp',
+                        external: true,
+                        onTap: WhatsAppCommunity.openChannel,
+                      ),
                     ],
-                  ],
-                ),
-              ),
-              if (widget.player != null) ...[
-                const SizedBox(height: 24),
-                Text(
-                  'REPRODUCCIÓN',
-                  style: TextStyle(
-                    color: secondary,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.4,
                   ),
-                ),
-                const SizedBox(height: 8),
-                _PlaybackSettingsCard(player: widget.player!, surface: surface),
-              ],
-              if (widget.equalizer != null) ...[
-                const SizedBox(height: 24),
-                Container(
-                  decoration: BoxDecoration(
-                    color: surface,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: ListenableBuilder(
-                    listenable: widget.equalizer!,
-                    builder: (context, _) => CupertinoListTile(
-                      leading: const Icon(
-                        CupertinoIcons.slider_horizontal_3,
-                        color: AppleMusicTheme.accent,
-                      ),
-                      title: Text('Ecualizador', style: TextStyle(color: primary)),
-                      additionalInfo: Text(
-                        widget.equalizer!.enabled
-                            ? widget.equalizer!.presetName
-                            : 'Desactivado',
-                      ),
-                      trailing: const CupertinoListTileChevron(),
-                      onTap: () => EqualizerSheet.show(context, widget.equalizer!),
+                  const SizedBox(height: 22),
+                  Center(
+                    child: Text(
+                      'Apolo Music · Versión ${UpdateDao.currentVersion}',
+                      style: TextStyle(color: secondary, fontSize: 12.5),
                     ),
                   ),
-                ),
-              ],
-              const SizedBox(height: 24),
-              Container(
-                decoration: BoxDecoration(
-                  color: surface,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: CupertinoListTile(
-                  leading: const Icon(
-                    CupertinoIcons.info_circle,
-                    color: AppleMusicTheme.accent,
-                  ),
-                  title: Text(
-                    'Información y actualizaciones',
-                    style: TextStyle(color: primary),
-                  ),
-                  trailing: const CupertinoListTileChevron(),
-                  onTap: () => AboutView.open(
-                    context,
-                    player: widget.player,
-                    history: widget.history,
-                    downloads: widget.downloads,
-                    userName: widget.profiles.activeProfile.name,
-                  ),
-                ),
+                  SizedBox(height: 140 + MediaQuery.paddingOf(context).bottom),
+                ],
               ),
-              const SizedBox(height: 16),
-              Center(
-                child: Text(
-                  'Apolo Music · Versión ${UpdateDao.currentVersion}',
-                  style: TextStyle(
-                    color: AppleMusicTheme.labelSecondary(context),
-                    fontSize: 12.5,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
             ],
           );
         },
       ),
     );
   }
+
+  Widget _sectionHeader(BuildContext context, String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(32, 26, 32, 7),
+        child: Text(
+          text.toUpperCase(),
+          style: TextStyle(
+            color: AppleMusicTheme.labelSecondary(context),
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.4,
+          ),
+        ),
+      );
+
+  /// iOS Settings-style group: caps header, rounded card, optional footer.
+  Widget _section(
+    BuildContext context, {
+    required String header,
+    String? footer,
+    required List<Widget> children,
+  }) {
+    final rows = <Widget>[];
+    for (var i = 0; i < children.length; i++) {
+      if (i > 0) {
+        rows.add(Container(
+          margin: const EdgeInsets.only(left: 58),
+          height: 0.5,
+          color: AppleMusicTheme.separator(context),
+        ));
+      }
+      rows.add(children[i]);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _sectionHeader(context, header),
+        Container(
+          margin: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+            color: AppleMusicTheme.surface(context),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(children: rows),
+        ),
+        if (footer != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(32, 7, 32, 0),
+            child: Text(
+              footer,
+              style: TextStyle(
+                color: AppleMusicTheme.labelSecondary(context),
+                fontSize: 12.5,
+                height: 1.35,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _tile(
+    BuildContext context, {
+    required IconData icon,
+    required Color color,
+    required String title,
+    String? info,
+    bool busy = false,
+    bool external = false,
+    VoidCallback? onTap,
+  }) {
+    return CupertinoListTile(
+      backgroundColorActivated: AppleMusicTheme.surfaceElevated(context),
+      leading: SettingsIconBadge(icon: icon, color: color),
+      title: Text(
+        title,
+        style: TextStyle(color: AppleMusicTheme.labelPrimary(context)),
+      ),
+      additionalInfo: info == null ? null : Text(info),
+      trailing: busy
+          ? const CupertinoActivityIndicator(radius: 9)
+          : external
+              ? Icon(CupertinoIcons.arrow_up_right,
+                  size: 15, color: AppleMusicTheme.labelTertiary(context))
+              : const CupertinoListTileChevron(),
+      onTap: onTap,
+    );
+  }
 }
 
+/// Colored rounded square with a white glyph, like iOS Settings rows.
+class SettingsIconBadge extends StatelessWidget {
+  final IconData icon;
+  final Color color;
 
+  const SettingsIconBadge({super.key, required this.icon, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 29,
+      height: 29,
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Icon(icon, size: 17, color: CupertinoColors.white),
+    );
+  }
+}
 
 /// Crossfade, streaming quality per network and offline behavior.
 class _PlaybackSettingsCard extends StatelessWidget {
@@ -639,8 +664,9 @@ class _PlaybackSettingsCard extends StatelessWidget {
           return Column(
             children: [
               CupertinoListTile(
-                leading: const Icon(CupertinoIcons.waveform_path,
-                    color: AppleMusicTheme.accent),
+                leading: const SettingsIconBadge(
+                    icon: CupertinoIcons.waveform_path,
+                    color: Color(0xFFFF375F)),
                 title: Text('Fundido entre canciones',
                     style: TextStyle(color: primary)),
                 additionalInfo: Text(_fadeLabel(st.crossfadeSeconds)),
@@ -659,16 +685,18 @@ class _PlaybackSettingsCard extends StatelessWidget {
                 },
               ),
               CupertinoListTile(
-                leading: const Icon(CupertinoIcons.wifi,
-                    color: AppleMusicTheme.accent),
+                leading: const SettingsIconBadge(
+                    icon: CupertinoIcons.wifi,
+                    color: Color(0xFF0A84FF)),
                 title: Text('Calidad con Wi-Fi', style: TextStyle(color: primary)),
                 additionalInfo: Text(st.wifiQuality.label),
                 trailing: const CupertinoListTileChevron(),
                 onTap: () => _pickQuality(context, mobile: false),
               ),
               CupertinoListTile(
-                leading: const Icon(CupertinoIcons.antenna_radiowaves_left_right,
-                    color: AppleMusicTheme.accent),
+                leading: const SettingsIconBadge(
+                    icon: CupertinoIcons.antenna_radiowaves_left_right,
+                    color: Color(0xFF34C759)),
                 title: Text('Calidad con datos móviles',
                     style: TextStyle(color: primary)),
                 additionalInfo: Text(st.mobileQuality.label),
@@ -677,8 +705,9 @@ class _PlaybackSettingsCard extends StatelessWidget {
               ),
               if (Platform.isAndroid || Platform.isIOS)
                 CupertinoListTile(
-                  leading: const Icon(CupertinoIcons.play_rectangle,
-                      color: AppleMusicTheme.accent),
+                  leading: const SettingsIconBadge(
+                    icon: CupertinoIcons.play_rectangle,
+                    color: Color(0xFFFF9F0A)),
                   title: Text('Canvas (video de fondo)',
                       style: TextStyle(color: primary)),
                   additionalInfo: Text(st.canvas.label),
@@ -698,8 +727,9 @@ class _PlaybackSettingsCard extends StatelessWidget {
                   },
                 ),
               CupertinoListTile(
-                leading: const Icon(CupertinoIcons.music_albums,
-                    color: AppleMusicTheme.accent),
+                leading: const SettingsIconBadge(
+                    icon: CupertinoIcons.music_albums,
+                    color: Color(0xFF636366)),
                 title: Text('Carátula como disco',
                     style: TextStyle(color: primary)),
                 subtitle: const Text('Gira como un vinilo mientras suena'),
@@ -710,8 +740,9 @@ class _PlaybackSettingsCard extends StatelessWidget {
                 ),
               ),
               CupertinoListTile(
-                leading: const Icon(CupertinoIcons.cloud_bolt,
-                    color: AppleMusicTheme.accent),
+                leading: const SettingsIconBadge(
+                    icon: CupertinoIcons.cloud_bolt,
+                    color: Color(0xFF5E5CE6)),
                 title: Text('Sin internet, saltar a descargas',
                     style: TextStyle(color: primary)),
                 subtitle: const Text('Omite las canciones no descargadas'),

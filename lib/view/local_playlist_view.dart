@@ -9,6 +9,8 @@ import '../dao/ytm_dao.dart';
 import 'widgets/add_songs_sheet.dart';
 import 'widgets/track_selection_sheet.dart';
 import 'widgets/artwork_image.dart';
+import 'widgets/library_item_actions.dart';
+import 'widgets/playlist_artwork.dart';
 import 'widgets/track_context_menu.dart';
 import 'widgets/track_tile.dart';
 
@@ -94,7 +96,9 @@ class _LocalPlaylistViewState extends State<LocalPlaylistView> {
                             ),
                           ],
                         ),
-                        child: coverThumbs.isNotEmpty
+                        child: pl.isFavorites
+                            ? const FavoritesCover(size: 200, borderRadius: 14)
+                            : coverThumbs.isNotEmpty
                             ? ArtworkImage(
                                 thumbs: coverThumbs,
                                 size: 200,
@@ -489,22 +493,30 @@ class _LocalPlaylistViewState extends State<LocalPlaylistView> {
               },
               child: Text('Descargar canciones… ($missing sin descargar)'),
             ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _showRenameDialog(context, currentName);
-            },
-            child: Text('Renombrar playlist'),
-          ),
-          CupertinoActionSheetAction(
-            isDestructiveAction: true,
-            onPressed: () async {
-              Navigator.pop(ctx);
-              await widget.playlists.deletePlaylist(widget.playlistId);
-              if (context.mounted) Navigator.of(context).pop();
-            },
-            child: Text('Eliminar playlist'),
-          ),
+          if (pl != null && !pl.isFavorites) ...[
+            CupertinoActionSheetAction(
+              onPressed: () {
+                Navigator.pop(ctx);
+                _showRenameDialog(context, currentName);
+              },
+              child: Text('Renombrar playlist'),
+            ),
+            CupertinoActionSheetAction(
+              isDestructiveAction: true,
+              onPressed: () async {
+                Navigator.pop(ctx);
+                // Also deletes its downloaded songs (asks first).
+                final deleted = await confirmDeletePlaylist(
+                  context,
+                  playlist: pl,
+                  playlists: widget.playlists,
+                  downloads: widget.downloads,
+                );
+                if (deleted && context.mounted) Navigator.of(context).pop();
+              },
+              child: Text('Eliminar playlist'),
+            ),
+          ],
         ],
         cancelButton: CupertinoActionSheetAction(
           onPressed: () => Navigator.pop(ctx),

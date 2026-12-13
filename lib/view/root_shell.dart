@@ -15,6 +15,7 @@ import '../controller/playlist_controller.dart';
 import '../controller/profile_controller.dart';
 import '../controller/radar_controller.dart';
 import '../controller/search_controller.dart';
+import '../controller/video_controller.dart';
 import '../dao/apple_music_import_dao.dart';
 import '../dao/author_promo_dao.dart';
 import '../dao/error_report_dao.dart';
@@ -36,9 +37,13 @@ import 'link_song_sheet.dart';
 import 'library_view.dart';
 import 'now_playing_sheet.dart';
 import 'search_view.dart';
+import 'video_player_view.dart';
+import 'videos_view.dart';
+import 'settings_view.dart';
 import 'spotify_import_view.dart';
 import 'youtube_link_opener.dart';
 import 'widgets/author_promo_banner.dart';
+import 'widgets/video_mini_player.dart';
 import 'widgets/mini_player.dart';
 import 'widgets/recover_songs_prompt.dart';
 import 'widgets/storage_access_sheet.dart';
@@ -46,7 +51,8 @@ import 'widgets/update_progress_pill.dart';
 import 'widgets/user_onboarding_dialog.dart';
 import 'widgets/whatsapp_invite_dialog.dart';
 
-/// Root Apple Music shell: CupertinoTabScaffold (Inicio, Biblioteca, Buscar)
+/// Root Apple Music shell: CupertinoTabScaffold (Inicio, Para ti,
+/// Biblioteca, Buscar, Ajustes)
 /// with floating frosted-glass MiniPlayer docked right above the tab bar.
 class RootShell extends StatefulWidget {
   final YtmDao ytmDao;
@@ -80,14 +86,24 @@ class RootShell extends StatefulWidget {
 
 class _RootShellState extends State<RootShell> {
   final CupertinoTabController _tabController = CupertinoTabController();
-  final List<GlobalKey<NavigatorState>> _tabNavKeys = [
-    GlobalKey<NavigatorState>(),
-    GlobalKey<NavigatorState>(),
-    GlobalKey<NavigatorState>(),
-    GlobalKey<NavigatorState>(),
+
+  /// Sections of the tab bar (sidebar on desktop), in order. Videos only
+  /// where the platform plays them.
+  static final List<({IconData icon, String label})> _sections = [
+    (icon: CupertinoIcons.house_fill, label: 'Inicio'),
+    (icon: CupertinoIcons.sparkles, label: 'Para ti'),
+    if (videosSupported)
+      (icon: CupertinoIcons.play_rectangle_fill, label: 'Videos'),
+    (icon: CupertinoIcons.music_albums_fill, label: 'Biblioteca'),
+    (icon: CupertinoIcons.search, label: 'Buscar'),
+    (icon: CupertinoIcons.gear_alt_fill, label: 'Ajustes'),
   ];
 
-  static const int _searchTab = 3;
+  final List<GlobalKey<NavigatorState>> _tabNavKeys = [
+    for (var i = 0; i < _sections.length; i++) GlobalKey<NavigatorState>(),
+  ];
+
+  static final int _searchTab = _tabNames.indexOf('Buscar');
 
   /// Today's mixes and the weekly radar, shared by Inicio and "Para ti".
   late final DailyMixController _mixes = DailyMixController(
@@ -109,11 +125,8 @@ class _RootShellState extends State<RootShell> {
   /// updates the controller before calling tabBar.onTap.
   int _lastTabIndex = 0;
 
-  static const List<String> _tabNames = [
-    'Inicio',
-    'Para ti',
-    'Biblioteca',
-    'Buscar',
+  static final List<String> _tabNames = [
+    for (final s in _sections) s.label,
   ];
 
   NavigatorState? get _activeTabNavigator =>
@@ -173,6 +186,19 @@ class _RootShellState extends State<RootShell> {
         isPlaying: () => widget.playerController.isPlaying,
         playerChanges: widget.playerController,
       )..start();
+    });
+  }
+
+  /// The Videos tab's magnifier: Buscar, with the "Videos" filter on and
+  /// the keyboard up. One search box for music and videos.
+  void _openVideoSearch() {
+    _tabNavKeys[_searchTab].currentState?.popUntil((route) => route.isFirst);
+    widget.searchController
+      ..setTab(SearchTab.videos)
+      ..requestFocus();
+    setState(() {
+      _tabController.index = _searchTab;
+      _lastTabIndex = _searchTab;
     });
   }
 
@@ -304,8 +330,9 @@ class _RootShellState extends State<RootShell> {
   /// Root screen of each section (shared by the phone tabs and the
   /// desktop sidebar).
   Widget _buildTabPage(BuildContext context, int index) {
-    return switch (index) {
-      0 => HomeView(
+    final videos = VideoScope.maybeOf(context);
+    return switch (_sections[index].label) {
+      'Inicio' => HomeView(
           controller: widget.homeController,
           ytmDao: widget.ytmDao,
           player: widget.playerController,
@@ -315,7 +342,7 @@ class _RootShellState extends State<RootShell> {
           mixes: _mixes,
           onOpenNowPlaying: () => _openNowPlaying(context),
         ),
-      1 => ForYouView(
+      'Para ti' => ForYouView(
           ytmDao: widget.ytmDao,
           player: widget.playerController,
           downloads: widget.downloadController,
@@ -323,18 +350,35 @@ class _RootShellState extends State<RootShell> {
           mixes: _mixes,
           radar: _radar,
         ),
-      2 => LibraryView(
+      'Videos' => videos == null
+          ? const SizedBox.shrink()
+          : VideosView(
+              videos: videos,
+              player: widget.playerController,
+              downloads: widget.downloadController,
+              onSearch: _openVideoSearch,
+            ),
+      'Biblioteca' => LibraryView(
           downloads: widget.downloadController,
           player: widget.playerController,
           profiles: widget.profileController,
           history: widget.historyController,
           ytmDao: widget.ytmDao,
         ),
-      _ => SearchView(
+      'Buscar' => SearchView(
           controller: widget.searchController,
           ytmDao: widget.ytmDao,
           player: widget.playerController,
           downloads: widget.downloadController,
+          videos: videosSupported ? videos : null,
+        ),
+      _ => SettingsView(
+          profiles: widget.profileController,
+          downloads: widget.downloadController,
+          equalizer: widget.playerController.equalizer,
+          player: widget.playerController,
+          ytmDao: widget.ytmDao,
+          history: widget.historyController,
         ),
     };
   }
@@ -347,11 +391,8 @@ class _RootShellState extends State<RootShell> {
           DesktopShell(
             tabController: _tabController,
             navKeys: _tabNavKeys,
-            items: const [
-              DesktopNavItem(CupertinoIcons.house_fill, 'Inicio'),
-              DesktopNavItem(CupertinoIcons.sparkles, 'Para ti'),
-              DesktopNavItem(CupertinoIcons.music_albums_fill, 'Biblioteca'),
-              DesktopNavItem(CupertinoIcons.search, 'Buscar'),
+            items: [
+              for (final s in _sections) DesktopNavItem(s.icon, s.label),
             ],
             searchIndex: _searchTab,
             pageBuilder: _buildTabPage,
@@ -359,6 +400,7 @@ class _RootShellState extends State<RootShell> {
             player: widget.playerController,
             onOpenNowPlaying: () => _openNowPlaying(context),
           ),
+          ?_videoMini(context, bottomReserve: 96),
           const Positioned(
             left: 16,
             right: 16,
@@ -386,23 +428,9 @@ class _RootShellState extends State<RootShell> {
                 width: 0.5,
               ),
             ),
-            items: const [
-              BottomNavigationBarItem(
-                icon: Icon(CupertinoIcons.house_fill),
-                label: 'Inicio',
-              ),
-              BottomNavigationBarItem(
-                icon: Icon(CupertinoIcons.sparkles),
-                label: 'Para ti',
-              ),
-              BottomNavigationBarItem(
-                icon: Icon(CupertinoIcons.music_albums_fill),
-                label: 'Biblioteca',
-              ),
-              BottomNavigationBarItem(
-                icon: Icon(CupertinoIcons.search),
-                label: 'Buscar',
-              ),
+            items: [
+              for (final s in _sections)
+                BottomNavigationBarItem(icon: Icon(s.icon), label: s.label),
             ],
           ),
           tabBuilder: (context, index) {
@@ -424,6 +452,12 @@ class _RootShellState extends State<RootShell> {
             ),
           ),
         ),
+        // The video keeps playing in a corner while moving around the app.
+        ?_videoMini(
+          context,
+          bottomReserve: 50 + bottomInset,
+          clearOfMusic: true,
+        ),
         // Manual update downloading: small pill instead of a blocking dialog.
         Positioned(
           left: 16,
@@ -432,6 +466,42 @@ class _RootShellState extends State<RootShell> {
           child: const Center(child: UpdateProgressPill()),
         ),
       ],
+    );
+  }
+
+  /// Floating video window (see [VideoMiniPlayer]); null where videos
+  /// don't play. With [clearOfMusic] it also stays above the music mini
+  /// player.
+  Widget? _videoMini(
+    BuildContext context, {
+    required double bottomReserve,
+    bool clearOfMusic = false,
+  }) {
+    final session = VideoScope.sessionOf(context);
+    if (session == null || !videosSupported) return null;
+    final player = widget.playerController;
+    return Positioned.fill(
+      child: ListenableBuilder(
+        listenable: player,
+        builder: (context, _) => VideoMiniPlayer(
+          session: session,
+          topReserve: MediaQuery.of(context).padding.top,
+          bottomReserve: bottomReserve +
+              (clearOfMusic && player.currentTrack != null ? 66 : 0),
+          onOpen: () {
+            final videos = VideoScope.read(context);
+            final video = session.video;
+            if (videos == null || video == null) return;
+            VideoPlayerView.open(
+              context,
+              video: video,
+              videos: videos,
+              player: player,
+              downloads: widget.downloadController,
+            );
+          },
+        ),
+      ),
     );
   }
 

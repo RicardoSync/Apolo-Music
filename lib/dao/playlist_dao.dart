@@ -25,6 +25,7 @@ class PlaylistDao {
     _profileDir = Directory('${appDir.path}/ytm_profiles/$_profileId');
     await _profileDir!.create(recursive: true);
     await _load();
+    _ensureFavorites();
     _initialized = true;
   }
 
@@ -93,8 +94,24 @@ class PlaylistDao {
   }
 
   /// Fixed id of the per-profile "Favoritos" playlist (star button in Now Playing).
-  static const String favoritesId = 'pl_favorites';
+  static const String favoritesId = LocalPlaylistDto.favoritesId;
   static const String favoritesName = 'Favoritos';
+
+  /// "Favoritos" always exists, even before the first star. Kept in memory
+  /// only: the next save writes it.
+  void _ensureFavorites() {
+    if (_playlists.any((p) => p.id == favoritesId)) return;
+    final epoch = DateTime.fromMillisecondsSinceEpoch(0);
+    _playlists.insert(
+      0,
+      LocalPlaylistDto(
+        id: favoritesId,
+        name: favoritesName,
+        createdAt: epoch,
+        updatedAt: epoch,
+      ),
+    );
+  }
 
   bool isFavorite(String trackId) {
     for (final p in _playlists) {
@@ -139,6 +156,7 @@ class PlaylistDao {
 
   Future<void> renamePlaylist(String playlistId, String newName) async {
     await init();
+    if (playlistId == favoritesId) return;
     final idx = _playlists.indexWhere((p) => p.id == playlistId);
     if (idx < 0) return;
     _playlists[idx] = _playlists[idx].copyWith(name: newName.trim());
@@ -147,6 +165,7 @@ class PlaylistDao {
 
   Future<void> deletePlaylist(String playlistId) async {
     await init();
+    if (playlistId == favoritesId) return;
     _playlists.removeWhere((p) => p.id == playlistId);
     await _save();
   }

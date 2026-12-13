@@ -224,8 +224,7 @@ class DownloadDao {
     }
 
     final audioBytes = await _downloadChunked(
-      stream.urlOrPath,
-      headers: stream.headers,
+      RenewingStream(stream),
       totalSize: stream.sizeBytes,
       onProgress: (p) => onProgress?.call(p * 0.85),
     );
@@ -312,28 +311,20 @@ class DownloadDao {
   /// Downloads [url] in 256 KiB `&range=start-end` chunks (matching `ytm-rs/src/stream.rs`)
   /// so YouTube's single-GET throttling never stalls or aborts the download.
   Future<Uint8List> _downloadChunked(
-    String url, {
-    required Map<String, String> headers,
+    RenewingStream source, {
     required int totalSize,
     void Function(double)? onProgress,
   }) async {
     final builder = BytesBuilder(copy: false);
     var cursor = 0;
-    var activeUrl = url;
 
     if (totalSize > 0) {
       while (cursor < totalSize) {
         final end = math.min(cursor + _chunkSize - 1, totalSize - 1);
-        final res = await _streamDao.fetchRangeChunk(
-          activeUrl,
-          cursor,
-          end,
-          headers: headers,
-        );
-        activeUrl = res.usedUrl;
-        if (res.bytes.isEmpty) break;
-        builder.add(res.bytes);
-        cursor += res.bytes.length;
+        final bytes = await _streamDao.fetchRenewing(source, cursor, end);
+        if (bytes.isEmpty) break;
+        builder.add(bytes);
+        cursor += bytes.length;
         onProgress?.call((cursor / totalSize).clamp(0.0, 1.0));
       }
       if (builder.length < totalSize * 0.95) {
@@ -345,36 +336,44 @@ class DownloadDao {
     // Fallback when contentLength is unknown
     while (true) {
       final end = cursor + _chunkSize - 1;
-      final res = await _streamDao.fetchRangeChunk(
-        activeUrl,
-        cursor,
-        end,
-        headers: headers,
-      );
-      activeUrl = res.usedUrl;
-      if (res.bytes.isEmpty) break;
-      builder.add(res.bytes);
-      cursor += res.bytes.length;
-      if (res.bytes.length < _chunkSize) break;
+      final bytes = await _streamDao.fetchRenewing(source, cursor, end);
+      if (bytes.isEmpty) break;
+      builder.add(bytes);
+      cursor += bytes.length;
+      if (bytes.length < _chunkSize) break;
     }
     return builder.takeBytes();
   }
 
-  Future<void> deleteDownload(String videoId) async {
+  Future<void> deleteDownload(String videoId) => deleteDownloads([videoId]);
+
+  /// Deletes several downloads (audio, cover and lyrics) and saves the index
+  /// once. Returns how many were removed.
+  Future<int> deleteDownloads(Iterable<String> videoIds) async {
     await init();
-    final entry = _index.remove(videoId);
-    if (entry != null) {
-      final af = File(entry.audioPath);
-      if (await af.exists()) await af.delete();
-      if (entry.coverPath != null) {
-        final cf = File(entry.coverPath!);
-        if (await cf.exists()) await cf.delete();
+    var removed = 0;
+    for (final videoId in videoIds) {
+      final entry = _index.remove(videoId);
+      if (entry == null) continue;
+      removed++;
+      try {
+        final af = File(entry.audioPath);
+        if (await af.exists()) await af.delete();
+        if (entry.coverPath != null) {
+          final cf = File(entry.coverPath!);
+          if (await cf.exists()) await cf.delete();
+        }
+        final lf = File('${_rootDir!.path}/lyrics/${_safeFileName(videoId)}.json');
+        if (await lf.exists()) await lf.delete();
+      } catch (_) {
+        // A file we can't delete must not keep the song in the Library.
       }
-      final lf = File('${_rootDir!.path}/lyrics/${_safeFileName(videoId)}.json');
-      if (await lf.exists()) await lf.delete();
+    }
+    if (removed > 0) {
       await _saveIndex();
       BackupDao.scheduleBackup(reason: 'delete_download');
     }
+    return removed;
   }
 
   Future<void> saveOfflineLyrics(String videoId, LyricsSetDto set) async {
